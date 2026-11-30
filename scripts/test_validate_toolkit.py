@@ -831,6 +831,32 @@ class BoundaryCase(FixtureBase):
             self.assertFalse(relative.startswith(("docs/", "scripts/")), relative)
             self.assertNotIn(relative, ("CLAUDE.md", ".gitignore"))
 
+    PYCACHE = ".claude/skills/android-select-architecture/__pycache__/cache.pyc"
+    NOT_PUBLISHABLE = (": would be copied with the asset but is not in the "
+                       "publishable file set (distributable")
+
+    def test_extra_template_is_not_distributable(self):
+        self.write("templates/notes.md", "# Notes\n")
+        self.assertNotIn("templates/notes.md",
+                         validate_toolkit.distributable_files(self.fixture))
+        self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_ignored_pycache_in_skill_dir_rejected(self):
+        self.git_init()
+        path = self.fixture / self.PYCACHE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\x00")
+        self.assertNotIn(self.PYCACHE, self.file_set().paths)
+        self.assert_rejected(self.PYCACHE + self.NOT_PUBLISHABLE)
+
+    def test_pycache_in_skill_dir_rejected_in_tree_mode(self):
+        path = self.fixture / self.PYCACHE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\x00")
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assert_rejected(self.PYCACHE + self.NOT_PUBLISHABLE)
+
     def test_maintainer_file_in_skill_dir_rejected(self):
         shutil.copy2(str(self.fixture / "CLAUDE.md"),
                      str(self.fixture / ".claude/skills/android-select-architecture/CLAUDE.md"))
