@@ -56,6 +56,10 @@ Toolkit conventions checked (stricter than Claude Code):
                      Google keys, credential names assigned a literal);
                      values are never printed, only a fingerprint; files
                      that are not UTF-8 get a warning
+      distributable  the files a consumer copies (each skill directory,
+                     .claude/agents/, templates/) hold no maintainer-only or
+                     private file name, agents are top-level .md files only,
+                     and every such file is in the publishable set
       allowlist      every BOUNDARY_ALLOWLIST entry has a reason and
                      suppresses exactly one current finding
 
@@ -370,6 +374,30 @@ def publishable_files(root):
     if paths is not None:
         return FileSet("git", paths)
     return FileSet("tree", _walk_files(root))
+
+
+def distributable_files(root):
+    """Return sorted POSIX paths, relative to root, that a consumer copies:
+    every file in each .claude/skills/<name>/ directory, everything under
+    .claude/agents/ and everything under templates/. Derived from the
+    layout, not from a list of asset names."""
+    root = Path(root).resolve()
+    found = []
+    skills = root / ".claude" / "skills"
+    if skills.is_dir():
+        for skill_dir in sorted(p for p in skills.iterdir() if p.is_dir()):
+            found += [skill_dir.relative_to(root).as_posix() + "/" + name
+                      for name in _walk_files(skill_dir)]
+    for base in (root / ".claude" / "agents", root / "templates"):
+        if base.is_dir():
+            found += [base.relative_to(root).as_posix() + "/" + name
+                      for name in _walk_files(base)]
+    return sorted(found)
+
+
+MAINTAINER_FILE_NAMES = {
+    "CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json",
+}
 
 
 # -- boundary audit: private paths --------------------------------------------
@@ -715,6 +743,28 @@ class Validator:
                             % (number, description, rule, fingerprint(match.group(0))),
                             match.group(0))
 
+    def check_distributable(self):
+        publishable = set(self.file_set.paths)
+        for relative in distributable_files(self.root):
+            parts = relative.split("/")
+            if parts[-1] in MAINTAINER_FILE_NAMES:
+                self.boundary_error(
+                    relative, "distributable",
+                    "maintainer-only or private file in a distributable asset "
+                    "(distributable: consumers would copy it)")
+            if parts[:2] == [".claude", "agents"] and (
+                    len(parts) != 3 or not parts[-1].endswith(".md")):
+                self.boundary_error(
+                    relative, "distributable",
+                    ".claude/agents/ holds only Markdown agent files "
+                    "(distributable: no subfolders or other file types)")
+            if relative not in publishable:
+                self.boundary_error(
+                    relative, "distributable",
+                    "would be copied with the asset but is not in the "
+                    "publishable file set (distributable: ignored or untracked "
+                    "files are never reviewed)")
+
     def check_allowlist(self):
         for key in sorted(self.allowlist):
             relative, rule, print_ = key
@@ -735,6 +785,7 @@ class Validator:
         self.check_no_android_project()
         self.check_private_paths()
         self.check_secrets()
+        self.check_distributable()
         self.check_allowlist()
         return self.errors
 
