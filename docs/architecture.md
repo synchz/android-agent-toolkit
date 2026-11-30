@@ -136,13 +136,13 @@ that breaks these.
 | Body is not empty; `tools`, when present, is not empty | Not addressed by the documentation |
 | A skill preloaded by an agent exists here | The documentation does not say what happens when it is missing |
 | Every supporting file in a skill directory is linked from `SKILL.md` | Claude loads supporting files only when the skill points to them |
-| Relative links resolve, stay in the repository and, for skill files, stay in the skill directory | A skill is installed by copying its directory alone |
+| Relative links resolve, stay in the repository and, for skill files, stay in the skill directory | A skill is installed by copying its directory alone. A finding gives the file, line, rule and a fingerprint of the link target, never the target itself |
 | No author-machine paths, no references to folders outside the repository, no example-app names in reusable assets | Portability and reuse |
 | No Gradle or Android manifest files | The toolkit does not bundle an app |
 | No symbolic links or submodules; the validator never follows them | A link can point outside the repository, so what it reads, and what a consumer copies, would not be what was reviewed. The link target is never printed |
 | YAML outside the subset the validator can read (nested mappings, flow mappings, anchors) | May be valid for Claude Code; the validator cannot tell, so it stops |
 | No private-only path in the publishable file set (personal settings, `CLAUDE.local.md`, env files, keystores, keys, `planning/`, unpublished `.claude/` content) | Keeps private material out of the public repository |
-| No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential names assigned a literal) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value |
+| No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential names assigned a literal) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value. No diagnostic prints a link target or a frontmatter value; frontmatter findings name the file, line and field |
 | Files a consumer copies hold no maintainer or private file, nothing but Markdown directly in `.claude/agents/`, and nothing ignored or outside the reviewed file set | Consumers copy whole skill directories and agent files, so what is there ships |
 
 The boundary rules run on the publishable file set. In a git checkout that is

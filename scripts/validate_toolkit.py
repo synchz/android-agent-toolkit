@@ -207,20 +207,32 @@ def _unquote(value):
     return value
 
 
+FIELD_LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _field_label(key):
+    """A frontmatter key safe to print: the quoted key when it is a short
+    plain name, otherwise a fingerprint. Values are never printed."""
+    if FIELD_LABEL_RE.match(key):
+        return "'%s'" % key
+    return "field fingerprint %s" % fingerprint(key)
+
+
 def _plain_scalar(raw, key):
+    label = _field_label(key)
     if raw[0] in "\"'":
         if len(raw) < 2 or raw[-1] != raw[0]:
-            raise FrontmatterError("'%s': unterminated quoted value" % key)
+            raise FrontmatterError("%s: unterminated quoted value" % label)
         return raw[1:-1]
     if raw[0] in "{&*!%@`|>":
         raise FrontmatterError(
-            "'%s': value starts with '%s', which this validator does not support"
-            % (key, raw[0]), TOOLKIT)
+            "%s: value starts with a character this validator does not support"
+            % label, TOOLKIT)
     raw = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
     if ": " in raw or raw.endswith(":"):
         raise FrontmatterError(
-            "'%s': unquoted value contains ': ', which is invalid YAML; "
-            "quote the value or rephrase it" % key)
+            "%s: unquoted value contains ': ', which is invalid YAML; "
+            "quote the value or rephrase it" % label)
     return raw
 
 
@@ -229,7 +241,8 @@ def parse_simple_yaml(lines):
 
     Supported: top-level 'key: value' scalars (plain or quoted), block scalars
     ('>' and '|'), inline lists ('[a, b]') and block lists ('- item').
-    Anything else raises FrontmatterError.
+    Anything else raises FrontmatterError. Messages give the file line
+    number (lines[0] is file line 2) and never the line's text.
     """
     data = {}
     i = 0
@@ -239,13 +252,14 @@ def parse_simple_yaml(lines):
             i += 1
             continue
         if line[0] in " \t":
-            raise FrontmatterError("unexpected indented line: %r" % line.strip())
+            raise FrontmatterError("line %d: unexpected indented line" % (i + 2))
         match = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s+(.*))?$", line.rstrip())
         if not match:
-            raise FrontmatterError("cannot parse line: %r" % line.strip())
+            raise FrontmatterError("cannot parse line %d" % (i + 2))
         key, raw = match.group(1), (match.group(2) or "").strip()
+        label = _field_label(key)
         if key in data:
-            raise FrontmatterError("duplicate key '%s'" % key)
+            raise FrontmatterError("duplicate key %s" % label)
         i += 1
         if raw == "" or re.match(r"^[>|][+-]?$", raw):
             block = []
@@ -261,11 +275,11 @@ def parse_simple_yaml(lines):
                 data[key] = [_unquote(item[1:]) for item in items]
             else:
                 raise FrontmatterError(
-                    "'%s': nested mappings are not supported by this validator" % key,
+                    "%s: nested mappings are not supported by this validator" % label,
                     TOOLKIT)
         elif raw.startswith("["):
             if not raw.endswith("]"):
-                raise FrontmatterError("'%s': unterminated inline list" % key)
+                raise FrontmatterError("%s: unterminated inline list" % label)
             inner = raw[1:-1].strip()
             data[key] = [_unquote(p) for p in inner.split(",")] if inner else []
         else:
@@ -614,7 +628,11 @@ class Validator:
         try:
             return path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            self.error(path, "cannot read as UTF-8 text (%s)" % exc)
+            # str(exc) can hold an absolute path or the undecodable bytes.
+            reason = exc.__class__.__name__
+            if isinstance(exc, OSError) and exc.strerror:
+                reason += ": " + exc.strerror
+            self.error(path, "cannot read as UTF-8 text (%s)" % reason)
             return None
 
     def walk(self):
@@ -651,7 +669,7 @@ class Validator:
             self.error(path, "frontmatter: %s" % exc, exc.source)
             return None
         for key in sorted(set(data) - allowed_fields):
-            self.error(path, "frontmatter: unknown field '%s'" % key)
+            self.error(path, "frontmatter: unknown field %s" % _field_label(key))
         if not body.strip():
             self.error(path, "body is empty; instructions are required")
         return data, text
@@ -685,12 +703,12 @@ class Validator:
                                "with a %s" % problem, CLAUDE)
                 if not NAME_RE.match(name):
                     self.error(skill_file,
-                               "frontmatter: name '%s' must be lowercase letters, "
-                               "digits and single hyphens" % name)
+                               "frontmatter: 'name' must be lowercase letters, "
+                               "digits and single hyphens")
                 if name != skill_dir.name:
                     self.error(skill_file,
-                               "frontmatter: name '%s' does not match directory '%s'"
-                               % (name, skill_dir.name))
+                               "frontmatter: 'name' does not match directory '%s'"
+                               % skill_dir.name)
             description = data.get("description")
             if not description or not isinstance(description, str):
                 self.error(skill_file, "frontmatter: 'description' is required by this toolkit")
@@ -744,15 +762,15 @@ class Validator:
                                CLAUDE)
                 if not NAME_RE.match(name):
                     self.error(agent_file,
-                               "frontmatter: name '%s' must be lowercase letters, "
-                               "digits and single hyphens" % name)
+                               "frontmatter: 'name' must be lowercase letters, "
+                               "digits and single hyphens")
                 if name != agent_file.stem:
                     self.error(agent_file,
-                               "frontmatter: name '%s' does not match file name '%s'"
-                               % (name, agent_file.stem))
+                               "frontmatter: 'name' does not match file name '%s'"
+                               % agent_file.stem)
                 if name in seen:
-                    self.error(agent_file, "frontmatter: name '%s' is also used by %s"
-                               % (name, self.rel(seen[name])))
+                    self.error(agent_file, "frontmatter: 'name' is also used by %s"
+                               % self.rel(seen[name]))
                 seen.setdefault(name, agent_file)
             description = data.get("description")
             if not description or not isinstance(description, str):
@@ -762,8 +780,8 @@ class Validator:
             for skill in _as_list(data.get("skills", [])):
                 if skill not in skill_names:
                     self.error(agent_file,
-                               "frontmatter: preloaded skill '%s' does not exist "
-                               "under .claude/skills/" % skill)
+                               "frontmatter: preloaded skill (fingerprint %s) does "
+                               "not exist under .claude/skills/" % fingerprint(skill))
 
     def iter_links(self, text):
         for number, line in enumerate(strip_code(text), start=1):
@@ -795,8 +813,10 @@ class Validator:
                     boundary = skills_dir / relative.parts[0]
 
             for number, target in self.iter_links(text):
+                # The target is never printed; it may name something private.
+                where = "(link target fingerprint %s)" % fingerprint(target)
                 if DRIVE_RE.match(target) or target.startswith(("/", "\\")):
-                    self.error(path, "line %d: absolute link '%s'" % (number, target))
+                    self.error(path, "line %d: absolute link %s" % (number, where))
                     continue
                 if target.startswith("#") or SCHEME_RE.match(target):
                     continue
@@ -807,15 +827,15 @@ class Validator:
                 # on the way are not followed.
                 destination = Path(os.path.normpath(str(path.parent / file_part)))
                 if not _inside(destination, self.root):
-                    self.error(path, "line %d: link '%s' leaves the repository"
-                               % (number, target))
+                    self.error(path, "line %d: link leaves the repository %s"
+                               % (number, where))
                 elif boundary is not None and not _inside(destination, boundary):
                     self.error(path,
-                               "line %d: link '%s' leaves the skill directory, so "
-                               "it would break when the skill is copied"
-                               % (number, target))
+                               "line %d: link leaves the skill directory, so it "
+                               "would break when the skill is copied %s"
+                               % (number, where))
                 elif not destination.exists():
-                    self.error(path, "line %d: broken link '%s'" % (number, target))
+                    self.error(path, "line %d: broken link %s" % (number, where))
 
     def check_no_android_project(self):
         for path in self.walk():
