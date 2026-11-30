@@ -903,6 +903,25 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("line %d: " % second, errors[0])
 
+    def test_same_line_duplicate_secret_needs_one_allowlist_entry_each(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "twice %s and %s" % (token, token))
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(fingerprint(token), errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_same_line_duplicate_secret_reported_per_occurrence_across_copies(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/status.md", "twice %s and %s" % (token, token))
+        self.git("add", "docs/status.md")
+        self.append("docs/status.md", "More text.\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 2, errors)
+
     def test_allowlist_reason_must_be_a_nonblank_string(self):
         token = "gh" + "p_" + "A1b2" * 9
         self.append_line("docs/architecture.md", "token " + token)

@@ -964,13 +964,18 @@ class Validator:
                               "not scanned for secrets (not readable as UTF-8 text)")
                     warned = True
                 continue
+            seen = {}  # occurrences counted within this source only
             for number, line in enumerate(text.splitlines(), start=1):
                 for rule, description, pattern in SECRET_PATTERNS:
                     for match in pattern.finditer(line):
                         print_ = fingerprint(match.group(0))
-                        if (rule, number, print_) in reported:
+                        base = (rule, number, print_)
+                        seen[base] = seen.get(base, 0) + 1
+                        # The same occurrence in the staged and working copy
+                        # is one finding; two on one line are two.
+                        if (base, seen[base]) in reported:
                             continue
-                        reported.add((rule, number, print_))
+                        reported.add((base, seen[base]))
                         self.boundary_error(
                             relative, rule,
                             "line %d: likely %s (%s, fingerprint %s)"
