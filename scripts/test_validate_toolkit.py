@@ -9,6 +9,7 @@ deliberate defect and asserts that the validator reports it. Nothing in the
 working tree is modified. Standard library only.
 """
 
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,28 @@ AGENT = ".claude/agents/android-architect.md"
 
 
 HAS_GIT = shutil.which("git") is not None
+
+
+def fake_secrets():
+    """(rule, synthetic value) pairs. Every value is assembled from fragments
+    at runtime so that no complete secret-like string exists in this file."""
+    return [
+        ("secret-private-key",
+         "-" * 5 + "BEGIN " + "OPENSSH " + "PRIVATE" + " KEY" + "-" * 5),
+        ("secret-private-key",
+         "-" * 5 + "BEGIN " + "RSA " + "PRIVATE" + " KEY" + "-" * 5),
+        ("secret-github-token", "gh" + "p_" + "A1b2" * 9),
+        ("secret-github-token", "github" + "_pat_" + "Z9y8_" * 5),
+        ("secret-anthropic-key", "sk-" + "ant-" + "api03-" + "Xy9_" * 6),
+        ("secret-aws-key-id", "AK" + "IA" + "Q" * 16),
+        ("secret-google-api-key", "AI" + "za" + "Sy" + "B7c-" * 8 + "D"),
+        ("secret-assignment", "pass" + "word = " + '"' + "hunter2" + "-x9Q" + '"'),
+        ("secret-assignment", "store" + "Password " + "'" + "s3cr" * 3 + "'"),
+    ]
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
 def copy_publishable(destination):
@@ -400,6 +423,116 @@ class BoundaryCase(FixtureBase):
         self.git_init()
         nested = self.fixture / "docs"
         self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
+
+    # secret scanner
+    def append_line(self, relative, text):
+        """Append text as a new last line and return its line number."""
+        path = self.fixture / relative
+        original = path.read_text(encoding="utf-8")
+        path.write_text(original + text + "\n", encoding="utf-8")
+        return len(original.splitlines()) + 1
+
+    def test_secret_patterns_detected(self):
+        for target in ["docs/architecture.md", SKILL_REF]:
+            for rule, value in fake_secrets():
+                with self.subTest(file=target, rule=rule, value=value[:8]):
+                    path = self.fixture / target
+                    original = path.read_text(encoding="utf-8")
+                    try:
+                        line = self.append_line(target, "Example: " + value)
+                        errors = self.errors()
+                        expected = "%s: line %d: " % (target, line)
+                        self.assertTrue(
+                            any(expected in e and "(%s, fingerprint " % rule in e
+                                for e in errors),
+                            "expected %r with %s, got: %r" % (expected, rule, errors))
+                    finally:
+                        path.write_text(original, encoding="utf-8")
+
+    def test_secret_value_is_not_printed(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(fingerprint(token), result.stdout)
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertNotIn(token[4:20], result.stdout + result.stderr)
+
+    def test_placeholders_are_not_secrets(self):
+        self.append("docs/architecture.md",
+                    '\npassword = "<your-password>"\n'
+                    'api_key: "${KEY}"\n'
+                    'client_secret = "%CLIENT_SECRET%"\n'
+                    'access_token: "{{ token }}"\n'
+                    "Keep the password and the token out of the repository.\n")
+        self.assertEqual(self.errors(), [])
+
+    def test_non_utf8_file_is_warned_not_failed(self):
+        (self.fixture / "docs" / "diagram.bin").write_bytes(b"\xff\xfe\x00\x81binary")
+        errors, warnings = validate_toolkit.validate(self.fixture)
+        self.assertEqual(errors, [])
+        self.assertTrue(any(w.startswith("[toolkit] docs/diagram.bin: not scanned for secrets")
+                            for w in warnings), warnings)
+
+    # allowlist
+    def test_allowlist_suppresses_exact_finding(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        self.assertEqual(validate_toolkit.validate(self.fixture, allowlist=allow)[0], [])
+
+    def test_allowlist_does_not_cover_another_file(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        self.append_line("docs/status.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/status.md: line", errors[0])
+
+    def test_allowlist_does_not_cover_another_rule_on_the_same_line(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        key_id = "AK" + "IA" + "Q" * 16
+        self.append_line("docs/architecture.md", token + " " + key_id)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("(secret-aws-key-id, fingerprint %s)" % fingerprint(key_id), errors[0])
+
+    def test_allowlist_does_not_cover_changed_text(self):
+        old = "gh" + "p_" + "A1b2" * 9
+        new = "gh" + "p_" + "C3d4" * 9
+        self.append_line("docs/architecture.md", "token " + new)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(old)):
+                 "synthetic example"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertTrue(any(fingerprint(new) in e for e in errors), errors)
+        self.assertTrue(any("stale allowlist entry" in e for e in errors), errors)
+
+    def test_allowlist_covers_a_path_finding(self):
+        self.write(".env", "x\n")
+        allow = {(".env", "private-path", ""): "synthetic example"}
+        self.assertEqual(validate_toolkit.validate(self.fixture, allowlist=allow)[0], [])
+
+    def test_stale_allowlist_entry_rejected(self):
+        allow = {("docs/architecture.md", "secret-github-token", "0" * 12):
+                 "no longer present"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/architecture.md: stale allowlist entry", errors[0])
+
+    def test_allowlist_entry_without_reason_rejected(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)): " "}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertTrue(any("allowlist entry has no reason" in e for e in errors), errors)
+
+    def test_shipped_allowlist_is_empty(self):
+        self.assertEqual(validate_toolkit.BOUNDARY_ALLOWLIST, {})
 
 
 if __name__ == "__main__":
