@@ -682,6 +682,35 @@ class BoundaryCase(FixtureBase):
         self.assertIn(".claude/skills/linked: " + self.LINK_ERROR, errors[0])
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_tracked_directory_replaced_by_symlink_not_read(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.write("docs/swapdir/note.md", "Clean staged text.\n")
+        self.git_init()
+        shutil.rmtree(str(self.fixture / "docs" / "swapdir"))
+        external = self.outside("swapdir/note.md")
+        external.write_text("token " + token + "\n", encoding="utf-8")
+        self.symlink("docs/swapdir", external.parent)
+
+        opened = []
+        real_open = open
+
+        def spy(file, *args, **kwargs):
+            opened.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        with mock.patch("builtins.open", spy):
+            errors = self.errors()
+        self.assertTrue(any("docs/swapdir: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([p for p in opened if "swapdir" in p], opened)
+        self.assertFalse([e for e in errors if fingerprint(token) in e], errors)
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertNotIn(fingerprint(token), output)
+        self.assertNotIn(token, output)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_index_symlink_entry_rejected(self):
         self.git_init()
         oid = subprocess.run(
