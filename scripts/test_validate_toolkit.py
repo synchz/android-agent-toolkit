@@ -787,6 +787,52 @@ class BoundaryCase(FixtureBase):
         self.symlink("docs/missing.md", self.outside("no-such-file.md"))
         self.assert_rejected("docs/missing.md: " + self.LINK_ERROR)
 
+    def test_unreadable_directory_fails_the_audit(self):
+        if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
+            self.skipTest("directory permissions are not enforced here")
+        locked = self.fixture / "docs" / "locked"
+        locked.mkdir()
+        (locked / "note.md").write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            if os.access(str(locked), os.R_OK | os.X_OK):
+                self.skipTest("directory permissions are not enforced here")
+            errors = self.errors()
+            result = self.run_cli()
+        finally:
+            locked.chmod(0o755)
+        self.assertTrue(any("docs/locked: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn(self._tmp.name, result.stdout + result.stderr)
+
+    def test_walk_error_is_reported_with_a_relative_path(self):
+        real = os.walk
+
+        def failing(top, *args, **kwargs):
+            onerror = kwargs.get("onerror")
+            if onerror is not None and Path(top) == self.fixture.resolve():
+                onerror(PermissionError(
+                    13, "Permission denied", str(self.fixture / "docs" / "gone")))
+            return real(top, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.os, "walk", failing):
+            errors = self.errors()
+        self.assertTrue(any("docs/gone: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertFalse([e for e in errors if self._tmp.name in e], errors)
+
+    def test_fifo_is_reported_and_never_opened(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("named pipes are not supported here")
+        os.mkfifo(str(self.fixture / "docs" / "events.md"))
+        try:
+            result = self.run_cli(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("validator hung on a named pipe")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("docs/events.md: not a regular file", result.stdout)
+
     def test_symlinked_skill_directory_rejected(self):
         target = self.outside("linked/SKILL.md").parent
         (target / "SKILL.md").write_text(

@@ -353,16 +353,35 @@ REGULAR_FILE_MODES = {"100644", "100755"}
 LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
 
 
-def _lexical_walk(base, exclude=(), prune=()):
+def _lexical_walk(base, exclude=(), prune=(), problems=None):
     """Return (files, links): sorted POSIX paths relative to base. Every name
     is tested for being a symbolic link before anything else; links are
     listed, never resolved or descended, so dangling links and links to
-    directories are both caught. Names in exclude are skipped. Directories
-    whose path relative to base is in prune (recorded submodules) are not
-    descended."""
+    directories are both caught. Only regular files are returned (checked
+    with lstat, so nothing is opened or followed). Names in exclude are
+    skipped. Directories whose path relative to base is in prune (recorded
+    submodules) are not descended. When problems is a list, a
+    (relative path, message) pair is appended for every directory that cannot
+    be listed and every entry that is neither a regular file nor a
+    directory; messages never hold an absolute path."""
     base = str(base)
     files, links = [], []
-    for current, dirnames, filenames in os.walk(base, followlinks=False):
+
+    def relative_to_base(path):
+        relative = os.path.relpath(str(path), base)
+        return "." if relative == os.curdir else relative.replace(os.sep, "/")
+
+    def on_error(exc):
+        if problems is not None:
+            reason = exc.__class__.__name__
+            if exc.strerror:
+                reason += ": " + exc.strerror
+            problems.append((relative_to_base(exc.filename or base),
+                             "directory cannot be listed (%s); the audit is "
+                             "incomplete" % reason))
+
+    for current, dirnames, filenames in os.walk(base, onerror=on_error,
+                                                followlinks=False):
         relative = os.path.relpath(current, base)
         prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
         kept = []
@@ -376,7 +395,17 @@ def _lexical_walk(base, exclude=(), prune=()):
             if os.path.islink(os.path.join(current, name)):
                 links.append(prefix + name)
             elif name not in exclude:
-                files.append(prefix + name)
+                try:
+                    regular = stat.S_ISREG(
+                        os.lstat(os.path.join(current, name)).st_mode)
+                except OSError:
+                    regular = False
+                if regular:
+                    files.append(prefix + name)
+                elif problems is not None:
+                    problems.append((prefix + name,
+                                     "not a regular file (pipe, socket, device "
+                                     "or unreadable entry); it is not read"))
     return sorted(files), sorted(links)
 
 
@@ -730,7 +759,10 @@ class Validator:
         """Symbolic links and submodules are reported and never followed, so
         nothing outside the repository is read or published through them."""
         found = set(self.file_set.links)
-        found.update(_lexical_walk(self.root, {".git"})[1])
+        problems = []
+        found.update(_lexical_walk(self.root, {".git"}, (), problems)[1])
+        for relative, message in sorted(set(problems)):
+            self.error(self.root / relative, message)
         self.links = sorted(found)
         for relative in self.links:
             self.error(self.root / relative,
