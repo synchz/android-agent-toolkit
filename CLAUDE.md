@@ -78,8 +78,10 @@ which needs a signed-in Claude Code session.
 
 ## Git
 
-- Work on a feature or fix branch from `beta`. `main` is the default stable
-  branch. See [CONTRIBUTING.md](CONTRIBUTING.md). Do not reset, force-checkout
-  or rewrite history.
+- Work on a feature or fix branch from `beta`. For an urgent production fix,
+  use a `hotfix/*` branch from `main` instead, so unreleased `beta` changes do
+  not reach it. `main` is the default stable branch. See
+  [CONTRIBUTING.md](CONTRIBUTING.md). Do not reset, force-checkout or rewrite
+  history.
 - Do not push, create remotes, merge, tag releases or publish anything unless
   the user asks for that specific action.
