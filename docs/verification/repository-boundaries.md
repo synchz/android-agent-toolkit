@@ -9,9 +9,42 @@ check, and the boundaries document.
 were run. No Claude Code session discovered or invoked anything, and no
 Android project was built.
 
-## Latest full run: 22cd8fe
+## Latest full run: 8db64aa
 
-This is the current result. It was run after the review fixes listed below.
+This is the current result. It was run after the fourth review pass listed below.
+
+| Item | Value |
+|---|---|
+| Date and time | 1 December 2026, 04:16 IST |
+| Operating system | Linux |
+| Git | 2.47.3 |
+| Tested commit | `8db64aa` on `feat/epic-1-foundation` |
+| Pythons | 3.13.5 and 3.11.18 |
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Full suite, Python 3.13.5 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 133 tests, OK |
+| Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 133 tests, OK |
+| Validator, Python 3.13.5 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+| Validator, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | `file set: git`, 0 warnings |
+
+### Changes since 22cd8fe
+
+These changes came from a fourth automated review pass.
+
+- Quoted credentials are matched by their opening delimiter, so a value may
+  contain the other quote character.
+- Git paths are read as bytes and decoded with `os.fsdecode`.
+- A submodule occupying a skill directory is reported once and is not walked.
+- Windows directory junctions are treated as links. This is covered by mocked
+  tests only, with no real Windows run.
+- Conflict fixtures force a real merge.
+- Direct validate calls in tests run with a scrubbed git environment.
+
+Not run for this entry: Python 3.8, Windows, continuous integration, and a live
+Claude Code session. Evidence level: structurally valid only.
+
+## Earlier run at 22cd8fe (122 tests, kept as history)
 
 | Item | Value |
 |---|---|
