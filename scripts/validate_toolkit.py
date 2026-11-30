@@ -51,6 +51,13 @@ Toolkit conventions checked (stricter than Claude Code):
                      settings, CLAUDE.local.md, env files, keystores, keys,
                      planning directories, .claude/ other than skills and
                      agents)
+      secret-*       no likely secret in any UTF-8 file of the publishable
+                     set (private key blocks, GitHub, Anthropic, AWS and
+                     Google keys, credential names assigned a literal);
+                     values are never printed, only a fingerprint; files
+                     that are not UTF-8 get a warning
+      allowlist      every BOUNDARY_ALLOWLIST entry has a reason and
+                     suppresses exactly one current finding
 
 What this checks:
     - required toolkit files exist
@@ -79,6 +86,7 @@ What this cannot check:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -409,12 +417,55 @@ def private_path_reason(relative):
     return None
 
 
+# -- boundary audit: likely secrets -------------------------------------------
+
+# The private key header is assembled so that this file does not match it.
+_DASHES = "-" * 5
+# (rule id, description, pattern). Matched text is never printed; findings
+# show a fingerprint instead.
+SECRET_PATTERNS = [
+    ("secret-private-key", "private key block",
+     re.compile(_DASHES + r"BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY" + _DASHES)),
+    ("secret-github-token", "GitHub token",
+     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
+    ("secret-anthropic-key", "Anthropic API key",
+     re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
+    ("secret-aws-key-id", "AWS access key id",
+     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("secret-google-api-key", "Google API key",
+     re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+    # A credential-like name, then '=', ':' or a space, then a quoted literal
+    # of 8+ characters with no whitespace. Literals starting with '<', '$',
+    # '{' or '%' are placeholders and pass.
+    ("secret-assignment", "credential assigned a literal value",
+     re.compile(r"(?:password|passwd|secret|api[_-]?key|access[_-]?token"
+                r"|auth[_-]?token|client[_-]?secret|private[_-]?key"
+                r"|storePassword|keyPassword)"
+                r"[\"']?\s*(?:[=:]|\s)\s*[\"'](?![<${%])[^\"'\s]{8,}[\"']",
+                re.IGNORECASE)),
+]
+FINGERPRINT_LENGTH = 12
+
+# (path, rule, fingerprint) -> reason. Fingerprint is the first 12 hex chars
+# of sha256(matched text), printed in the finding. Path rules use fingerprint
+# "". An entry suppresses exactly one finding: same file, same rule, same
+# matched text. An entry that suppresses nothing, or has no reason, is an
+# error. Never allowlist a real secret: treat it as compromised and rotate it.
+BOUNDARY_ALLOWLIST = {}
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:FINGERPRINT_LENGTH]
+
+
 class Validator:
-    def __init__(self, root):
+    def __init__(self, root, allowlist=None):
         self.root = Path(root).resolve()
         self.errors = []
         self.warnings = []
         self.file_set = None
+        self.allowlist = BOUNDARY_ALLOWLIST if allowlist is None else allowlist
+        self.allowlist_used = set()
 
     def rel(self, path):
         try:
@@ -629,12 +680,51 @@ class Validator:
     # Every rule here is a toolkit convention; no Claude Code documentation
     # states them. Each message carries a rule id in parentheses.
 
+    def boundary_error(self, relative, rule, message, matched=None):
+        """Report a boundary finding unless the allowlist covers it."""
+        key = (relative, rule, fingerprint(matched) if matched else "")
+        reason = self.allowlist.get(key)
+        if reason is not None and str(reason).strip():
+            self.allowlist_used.add(key)
+            return
+        self.error(self.root / relative, message)
+
     def check_private_paths(self):
         for relative in self.file_set.paths:
             reason = private_path_reason(relative)
             if reason:
+                self.boundary_error(relative, "private-path",
+                                    "private-only path (private-path: %s)" % reason)
+
+    def check_secrets(self):
+        for relative in self.file_set.paths:
+            path = self.root / relative
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                self.warn(path, "not scanned for secrets (not readable as UTF-8 text)")
+                continue
+            for number, line in enumerate(text.splitlines(), start=1):
+                for rule, description, pattern in SECRET_PATTERNS:
+                    for match in pattern.finditer(line):
+                        self.boundary_error(
+                            relative, rule,
+                            "line %d: likely %s (%s, fingerprint %s)"
+                            % (number, description, rule, fingerprint(match.group(0))),
+                            match.group(0))
+
+    def check_allowlist(self):
+        for key in sorted(self.allowlist):
+            relative, rule, print_ = key
+            label = rule + (" " + print_ if print_ else "")
+            if not str(self.allowlist[key]).strip():
                 self.error(self.root / relative,
-                           "private-only path (private-path: %s)" % reason)
+                           "allowlist entry has no reason (%s)" % label)
+            elif key not in self.allowlist_used:
+                self.error(self.root / relative,
+                           "stale allowlist entry (%s); it suppresses nothing" % label)
 
     def run(self):
         self.file_set = publishable_files(self.root)
@@ -644,12 +734,15 @@ class Validator:
         self.check_markdown()
         self.check_no_android_project()
         self.check_private_paths()
+        self.check_secrets()
+        self.check_allowlist()
         return self.errors
 
 
-def validate(root):
-    """Return (errors, warnings) for the toolkit at root."""
-    validator = Validator(root)
+def validate(root, allowlist=None):
+    """Return (errors, warnings) for the toolkit at root. allowlist replaces
+    BOUNDARY_ALLOWLIST when given (used by the tests)."""
+    validator = Validator(root, allowlist)
     validator.run()
     return validator.errors, validator.warnings
 
