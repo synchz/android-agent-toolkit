@@ -9,9 +9,53 @@ check, and the boundaries document.
 were run. No Claude Code session discovered or invoked anything, and no
 Android project was built.
 
-## Latest full run: b838e97
+## Latest full run: 22cd8fe
 
 This is the current result. It was run after the review fixes listed below.
+
+| Item | Value |
+|---|---|
+| Date and time | 1 December 2026, 03:19 IST |
+| Operating system | Linux |
+| Git | 2.47.3 |
+| Tested commit | `22cd8fe` on `feat/epic-1-foundation` |
+| Pythons | 3.13.5 and 3.11.18 |
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Full suite, Python 3.13.5 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 122 tests, OK |
+| Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 122 tests, OK |
+| Validator, Python 3.13.5 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+| Validator, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | `file set: git`, 0 warnings |
+| Targeted run, SHA-256 repository | gitlink and unreadable-blob tests with `GIT_DEFAULT_HASH=sha256` in the environment | not recorded | 5 tests OK |
+
+### Changes since b838e97
+
+These changes came from a second review and three automated review passes.
+Each fix added regression tests. Most were seen failing before the fix. A few
+test-helper changes could not be.
+
+- The symlink check covers every parent component before any working-copy read.
+  The staged blob is still scanned.
+- Distribution rules apply to index paths as well as files on disk.
+- Secret occurrences are counted per source. Staged and working-copy
+  occurrences are reconciled by rule and fingerprint, so one allowlist entry
+  covers exactly one occurrence.
+- Git reads run with `--no-lazy-fetch` and `--no-replace-objects`. The
+  validator falls back to tree mode when git does not support them.
+- Publishable files or directories that cannot be read, and non-regular files
+  such as FIFOs, fail the audit.
+- Submodule (gitlink) directories are not walked.
+- Tree mode audits cache directories.
+- Unrecognized frontmatter keys are fingerprinted, never printed.
+- Placeholder exemptions match whole placeholder forms, not prefixes.
+- Test fixtures are isolated from inherited `GIT_*` variables and are built
+  from an explicit manifest.
+
+Not run for this entry: Python 3.8, Windows, continuous integration, and a live
+Claude Code session. Evidence level: structurally valid only.
+
+## Earlier run at b838e97 (93 tests, kept as history)
 
 | Item | Value |
 |---|---|
