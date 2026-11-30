@@ -891,6 +891,36 @@ class BoundaryCase(FixtureBase):
         self.assertIn("vendor/sub", self.file_set().links)
         self.assert_rejected("vendor/sub: " + self.LINK_ERROR)
 
+    GITLINK_DIR = ".claude/skills/android-select-architecture/vendor"
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_gitlink_under_a_skill_is_not_enumerated_as_distributable(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,%s" % ("2" * 40, self.GITLINK_DIR))
+        self.write(self.GITLINK_DIR + "/extra.txt", "x\n")
+        self.write(self.GITLINK_DIR + "/settings.local.json", "{}\n")
+        with scrubbed_git_environ():
+            files = validate_toolkit.distributable_files(
+                self.fixture, prune=self.file_set().links)
+        self.assertFalse([f for f in files if "/vendor/" in f], files)
+        errors = self.errors()
+        self.assertTrue(any(self.GITLINK_DIR + ": " + self.LINK_ERROR in e
+                            for e in errors), errors)
+        self.assertFalse([e for e in errors if self.GITLINK_DIR + "/" in e], errors)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_link_inside_a_checked_out_gitlink_is_not_walked(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.write("vendor/sub/README.md", "x\n")
+        self.symlink("vendor/sub/inner-link", self.fixture / "README.md")
+        errors = self.errors()
+        self.assertTrue(any("vendor/sub: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
+
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_gitlink_directory_on_disk_is_not_descended_or_read(self):
         self.git_init()
