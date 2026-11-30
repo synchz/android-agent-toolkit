@@ -534,6 +534,41 @@ class BoundaryCase(FixtureBase):
     def test_shipped_allowlist_is_empty(self):
         self.assertEqual(validate_toolkit.BOUNDARY_ALLOWLIST, {})
 
+    # distributable set
+    def test_distributable_set_is_exactly_product_assets(self):
+        files = validate_toolkit.distributable_files(ROOT)
+        self.assertEqual(sorted(files), sorted([
+            SKILL, SKILL_REF, AGENT, "templates/consumer-claude-guidance.md"]))
+        for relative in files:
+            self.assertFalse(relative.startswith(("docs/", "scripts/")), relative)
+            self.assertNotIn(relative, ("CLAUDE.md", ".gitignore"))
+
+    def test_maintainer_file_in_skill_dir_rejected(self):
+        shutil.copy2(str(self.fixture / "CLAUDE.md"),
+                     str(self.fixture / ".claude/skills/android-select-architecture/CLAUDE.md"))
+        self.assert_rejected(".claude/skills/android-select-architecture/CLAUDE.md: "
+                             "maintainer-only or private file in a distributable asset "
+                             "(distributable")
+
+    def test_non_markdown_in_agents_dir_rejected(self):
+        for relative in [".claude/agents/notes.txt", ".claude/agents/extra/helper.md"]:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assert_rejected(relative + ": .claude/agents/ holds only "
+                                         "Markdown agent files (distributable")
+                finally:
+                    (self.fixture / relative).unlink()
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_ignored_file_in_skill_dir_rejected(self):
+        self.git_init()
+        relative = ".claude/skills/android-select-architecture/references/cache.pyc"
+        (self.fixture / relative).write_bytes(b"\x00")
+        self.assertNotIn(relative, self.file_set().paths)
+        self.assert_rejected(relative + ": would be copied with the asset but is not "
+                             "in the publishable file set (distributable")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
