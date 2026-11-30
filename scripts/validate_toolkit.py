@@ -352,11 +352,13 @@ REGULAR_FILE_MODES = {"100644", "100755"}
 LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
 
 
-def _lexical_walk(base, exclude=()):
+def _lexical_walk(base, exclude=(), prune=()):
     """Return (files, links): sorted POSIX paths relative to base. Every name
     is tested for being a symbolic link before anything else; links are
     listed, never resolved or descended, so dangling links and links to
-    directories are both caught. Names in exclude are skipped."""
+    directories are both caught. Names in exclude are skipped. Directories
+    whose path relative to base is in prune (recorded submodules) are not
+    descended."""
     base = str(base)
     files, links = [], []
     for current, dirnames, filenames in os.walk(base, followlinks=False):
@@ -366,7 +368,7 @@ def _lexical_walk(base, exclude=()):
         for name in dirnames:
             if os.path.islink(os.path.join(current, name)):
                 links.append(prefix + name)
-            elif name not in exclude:
+            elif name not in exclude and prefix + name not in prune:
                 kept.append(name)
         dirnames[:] = sorted(kept)
         for name in filenames:
@@ -695,8 +697,20 @@ class Validator:
 
     def walk(self):
         """Regular files under the root, without following links."""
-        for relative in _walk_files(self.root):
+        for relative in self.lexical_walk(self.root, WALK_EXCLUDED)[0]:
             yield self.root / relative
+
+    def lexical_walk(self, base, exclude=()):
+        """_lexical_walk that never descends into a reported link, so the
+        contents of a submodule directory are not read."""
+        start = self.rel(base)
+        prune = set()
+        for link in self.links:
+            if start == ".":
+                prune.add(link)
+            elif link.startswith(start + "/"):
+                prune.add(link[len(start) + 1:])
+        return _lexical_walk(base, exclude, prune)
 
     # -- individual checks -------------------------------------------------
 
@@ -791,7 +805,7 @@ class Validator:
             target = url_unquote(target.split("#", 1)[0])
             if target and not SCHEME_RE.match(target):
                 linked.add(os.path.normpath(str(skill_file.parent / target)))
-        for relative in _lexical_walk(skill_dir)[0]:
+        for relative in self.lexical_walk(skill_dir)[0]:
             path = skill_dir / relative
             if path != skill_file and os.path.normpath(str(path)) not in linked:
                 self.error(path, "supporting file is not linked from SKILL.md")
@@ -801,7 +815,7 @@ class Validator:
         if not agents_dir.is_dir() or self.linked(agents_dir):
             return
         seen = {}
-        for relative in _lexical_walk(agents_dir)[0]:
+        for relative in self.lexical_walk(agents_dir)[0]:
             if not relative.endswith(".md"):
                 continue
             agent_file = agents_dir / relative
