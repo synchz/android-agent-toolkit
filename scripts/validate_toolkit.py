@@ -87,6 +87,7 @@ REQUIRED_FILES = [
     "docs/installation.md",
     "docs/status.md",
     "docs/references.md",
+    "docs/repository-boundaries.md",
     "docs/decisions/001-toolkit-and-consumer-separation.md",
     "docs/verification/bootstrap.md",
     "templates/consumer-claude-guidance.md",

@@ -28,6 +28,7 @@ CLAUDE.md                          maintainer instructions for this repository
   agents/
     android-architect.md           read-only specialist
 docs/                              this documentation
+  repository-boundaries.md         public, private and distributed content
 templates/
   consumer-claude-guidance.md      section to merge into an app's CLAUDE.md
 scripts/
