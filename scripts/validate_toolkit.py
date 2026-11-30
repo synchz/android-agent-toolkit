@@ -46,6 +46,11 @@ Toolkit conventions checked (stricter than Claude Code):
       documentation does not say what Claude Code does when it is missing)
     - every supporting file in a skill directory is linked from SKILL.md
     - links, portability and no-bundled-app rules listed below
+    - boundary audit (see docs/repository-boundaries.md):
+      private-path   no private-only file in the publishable set (personal
+                     settings, CLAUDE.local.md, env files, keystores, keys,
+                     planning directories, .claude/ other than skills and
+                     agents)
 
 What this checks:
     - required toolkit files exist
@@ -359,6 +364,51 @@ def publishable_files(root):
     return FileSet("tree", _walk_files(root))
 
 
+# -- boundary audit: private paths --------------------------------------------
+
+PRIVATE_FILE_NAMES = {
+    "CLAUDE.local.md": "personal Claude Code instructions",
+    "settings.local.json": "personal Claude Code settings",
+    ".env": "environment file",
+    "local.properties": "local Android SDK and build configuration",
+    "keystore.properties": "signing configuration",
+    "google-services.json": "service credentials",
+    "credentials.json": "credentials file",
+    ".netrc": "credentials file",
+    ".pypirc": "credentials file",
+    "id_rsa": "private SSH key",
+    "id_dsa": "private SSH key",
+    "id_ecdsa": "private SSH key",
+    "id_ed25519": "private SSH key",
+}
+PRIVATE_SUFFIXES = {
+    ".jks": "keystore", ".keystore": "keystore", ".p12": "key store",
+    ".pfx": "key store", ".pem": "key or certificate file",
+    ".key": "key file", ".ppk": "private SSH key",
+}
+PRIVATE_DIRECTORY = "planning"
+PUBLIC_CLAUDE_DIRS = {"skills", "agents"}
+
+
+def private_path_reason(relative):
+    """Return why a POSIX path relative to the root is private-only, or None."""
+    parts = relative.split("/")
+    name = parts[-1]
+    if name in PRIVATE_FILE_NAMES:
+        return PRIVATE_FILE_NAMES[name]
+    if name.startswith(".env."):
+        return "environment file"
+    suffix = Path(name).suffix.lower()
+    if suffix in PRIVATE_SUFFIXES:
+        return PRIVATE_SUFFIXES[suffix]
+    if PRIVATE_DIRECTORY in parts[:-1]:
+        return "planning directory"
+    if parts[0] == ".claude" and (len(parts) < 3 or parts[1] not in PUBLIC_CLAUDE_DIRS):
+        return ("only .claude/skills/ and .claude/agents/ are published; a "
+                "product-facing hook or setting needs a deliberate rule change")
+    return None
+
+
 class Validator:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -575,6 +625,17 @@ class Validator:
                            "Android/Gradle project file found; the toolkit must "
                            "not bundle an application")
 
+    # -- boundary audit ----------------------------------------------------
+    # Every rule here is a toolkit convention; no Claude Code documentation
+    # states them. Each message carries a rule id in parentheses.
+
+    def check_private_paths(self):
+        for relative in self.file_set.paths:
+            reason = private_path_reason(relative)
+            if reason:
+                self.error(self.root / relative,
+                           "private-only path (private-path: %s)" % reason)
+
     def run(self):
         self.file_set = publishable_files(self.root)
         self.check_required_files()
@@ -582,6 +643,7 @@ class Validator:
         self.check_agents(skill_names)
         self.check_markdown()
         self.check_no_android_project()
+        self.check_private_paths()
         return self.errors
 
 
