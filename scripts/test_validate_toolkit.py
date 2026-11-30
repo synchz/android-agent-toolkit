@@ -122,16 +122,50 @@ def module_is_stdlib(name):
     return any(real.startswith(home + os.sep) for home in homes)
 
 
-def copy_publishable(destination):
+# Variables that move git away from the repository it was pointed at with -C.
+GIT_LOCATION_VARIABLES = (
+    "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+
+
+def git_env():
+    """A copy of the environment without any repository-location variable,
+    so a hook or alternate-index workflow cannot redirect fixture git."""
+    return {key: value for key, value in os.environ.items()
+            if key not in GIT_LOCATION_VARIABLES}
+
+
+def scrubbed_git_environ():
+    """Context manager: os.environ without repository-location variables,
+    for in-process validator calls whose git children inherit it."""
+    return mock.patch.dict(os.environ, git_env(), clear=True)
+
+
+def _reject_linked_source(root, relative):
+    """Raise when relative, or any directory above it, is a symbolic link."""
+    current = Path(root)
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("fixture source is linked, not copied: %s" % relative)
+
+
+def copy_publishable(destination, root=None):
     """Copy the files that could be published, so a maintainer's ignored
-    local files never leak into a fixture."""
+    local files never leak into a fixture. Linked sources are refused."""
+    root = Path(ROOT if root is None else root)
     helper = getattr(validate_toolkit, "publishable_files", None)
     if helper is None:
-        shutil.copytree(ROOT, destination,
+        shutil.copytree(root, destination,
                         ignore=shutil.ignore_patterns(".git", "__pycache__"))
         return
-    for relative in helper(ROOT).paths:
-        source = ROOT / relative
+    with scrubbed_git_environ():
+        relatives = helper(root).paths
+    for relative in relatives:
+        source = root / relative
+        _reject_linked_source(root, relative)
         if source.is_file():
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -182,17 +216,18 @@ class FixtureBase(unittest.TestCase):
         return path
 
     def errors(self):
-        return validate_toolkit.validate(self.fixture)[0]
+        with scrubbed_git_environ():
+            return validate_toolkit.validate(self.fixture)[0]
 
     def run_cli(self, *extra, **kwargs):
         script = str(SCRIPTS / "validate_toolkit.py")
         return subprocess.run(
             [sys.executable, script, "--root", str(self.fixture)] + list(extra),
-            capture_output=True, text=True, **kwargs)
+            capture_output=True, text=True, env=git_env(), **kwargs)
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.fixture)] + list(args), check=True,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=git_env())
 
     def git_init(self):
         self.git("init", "-q")
@@ -209,31 +244,72 @@ class FixtureCase(FixtureBase):
     """Structural checks on skills, agents, links and layout."""
 
     # valid input
+    def test_inherited_git_index_file_does_not_redirect_fixture(self):
+        bogus = Path(self._tmp.name) / "bogus-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(bogus),
+                                          "GIT_DIR": str(bogus) + "-dir"}):
+            self.git_init()
+            self.assertEqual(self.errors(), [])
+            with scrubbed_git_environ():
+                mode = validate_toolkit.publishable_files(self.fixture).mode
+            self.assertEqual(mode, "git")
+            result = self.run_cli()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("file set: git", result.stdout)
+        self.assertFalse(bogus.exists())
+        self.assertTrue((self.fixture / ".git" / "index").exists())
+
+    def test_copy_publishable_rejects_linked_sources(self):
+        source = Path(self._tmp.name) / "source"
+        (source / "real").mkdir(parents=True)
+        (source / "real" / "inner.md").write_text("x\n", encoding="utf-8")
+        (source / "plain.md").write_text("x\n", encoding="utf-8")
+        outside = self.outside("target.md")
+        outside.write_text("secret\n", encoding="utf-8")
+        fake = validate_toolkit.FileSet("tree", ["plain.md"], {}, (), ())
+        with mock.patch.object(validate_toolkit, "publishable_files",
+                               return_value=fake):
+            copy_publishable(Path(self._tmp.name) / "ok", root=source)
+        self.assertTrue((Path(self._tmp.name) / "ok" / "plain.md").is_file())
+        try:
+            os.symlink(str(outside), str(source / "link.md"))
+            os.symlink(str(source / "real"), str(source / "linkdir"),
+                       target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symbolic links here")
+        for relative in ("link.md", "linkdir/inner.md"):
+            fake = validate_toolkit.FileSet("tree", [relative], {}, (), ())
+            with self.subTest(path=relative), mock.patch.object(
+                    validate_toolkit, "publishable_files", return_value=fake):
+                with self.assertRaises(ValueError):
+                    copy_publishable(Path(self._tmp.name) / ("bad-" + relative[:4]),
+                                     root=source)
+
     def test_unmodified_copy_passes(self):
         self.assertEqual(self.errors(), [])
 
     def test_cli_exit_codes(self):
         script = str(SCRIPTS / "validate_toolkit.py")
         ok = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=git_env())
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
         (self.fixture / "README.md").unlink()
         bad = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=git_env())
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("ERROR [toolkit] README.md: required file is missing", bad.stdout)
         (self.fixture / "README.md").write_text("restored\n", encoding="utf-8")
 
         (self.fixture / ".env").write_text("X=1\n", encoding="utf-8")
         planted = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
-                                 capture_output=True, text=True)
+                                 capture_output=True, text=True, env=git_env())
         self.assertEqual(planted.returncode, 1, planted.stdout + planted.stderr)
         self.assertIn("ERROR [toolkit] .env: private-only path", planted.stdout)
 
         missing = subprocess.run(
             [sys.executable, script, "--root", str(self.fixture / "no-such-dir")],
-            capture_output=True, text=True)
+            capture_output=True, text=True, env=git_env())
         self.assertEqual(missing.returncode, 2)
 
     # required files
@@ -457,7 +533,8 @@ class BoundaryCase(FixtureBase):
     """Public and private repository boundary audit."""
 
     def file_set(self):
-        return validate_toolkit.publishable_files(self.fixture)
+        with scrubbed_git_environ():
+            return validate_toolkit.publishable_files(self.fixture)
 
     # file set
     def test_clean_checkout_passes_in_tree_mode(self):
@@ -628,7 +705,7 @@ class BoundaryCase(FixtureBase):
         merge = subprocess.run(
             ["git", "-C", str(self.fixture)] + list(self.GIT_IDENTITY)
             + ["merge", "-q", "--no-edit", "left"],
-            capture_output=True, text=True)
+            capture_output=True, text=True, env=git_env())
         self.assertNotEqual(merge.returncode, 0, "fixture precondition: no conflict")
         self.assertIn("docs/status.md", self.file_set().unmerged)
         self.assert_rejected("docs/status.md: unmerged index entry (index")
@@ -715,7 +792,8 @@ class BoundaryCase(FixtureBase):
         self.git_init()
         oid = subprocess.run(
             ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
-            input="status.md", capture_output=True, text=True, check=True).stdout.strip()
+            input="status.md", capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
         self.git("update-index", "--add", "--cacheinfo", "120000,%s,docs/link" % oid)
         self.assertIn("docs/link", self.file_set().links)
         self.assert_rejected("docs/link: " + self.LINK_ERROR)
@@ -760,7 +838,8 @@ class BoundaryCase(FixtureBase):
     def test_subdirectory_of_a_repository_uses_tree_mode(self):
         self.git_init()
         nested = self.fixture / "docs"
-        self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
+        with scrubbed_git_environ():
+            self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_replacement_ref_does_not_hide_staged_secret(self):
@@ -769,10 +848,12 @@ class BoundaryCase(FixtureBase):
         self.commit("base")
         staged = subprocess.run(
             ["git", "-C", str(self.fixture), "rev-parse", ":docs/status.md"],
-            capture_output=True, text=True, check=True).stdout.strip()
+            capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
         clean = subprocess.run(
             ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
-            input="clean\n", capture_output=True, text=True, check=True).stdout.strip()
+            input="clean\n", capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
         self.git("replace", staged, clean)
         self.assert_secret_reported("docs/status.md", line)
 
@@ -787,7 +868,8 @@ class BoundaryCase(FixtureBase):
 
         self.git_init()
         with mock.patch.object(validate_toolkit.subprocess, "run", spy):
-            validate_toolkit.publishable_files(self.fixture)
+            with scrubbed_git_environ():
+                validate_toolkit.publishable_files(self.fixture)
             validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
         self.assertTrue(calls)
         for command in calls:
@@ -806,10 +888,11 @@ class BoundaryCase(FixtureBase):
             self.skipTest("filesystem strips a trailing space")
         (spaced / "a.txt").write_text("x\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(spaced), "init", "-q"], check=True,
-                       capture_output=True)
+                       capture_output=True, env=git_env())
         subprocess.run(["git", "-C", str(spaced), "add", "-A"], check=True,
-                       capture_output=True)
-        self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
+                       capture_output=True, env=git_env())
+        with scrubbed_git_environ():
+            self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_unreadable_untracked_file_fails_with_redacted_diagnostic(self):
