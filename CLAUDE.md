@@ -13,6 +13,9 @@ Never copy this file into a consumer project.
 - No Android application, Gradle project or sample app lives here. The
   demonstration app is a separate repository. See
   [docs/decisions/001-toolkit-and-consumer-separation.md](docs/decisions/001-toolkit-and-consumer-separation.md).
+- What is public, what stays in a maintainer's private workspace and what a
+  consumer copies is set out in
+  [docs/repository-boundaries.md](docs/repository-boundaries.md).
 - Add one capability at a time. Do not create placeholder skills, agents,
   hooks or scripts for future work.
 

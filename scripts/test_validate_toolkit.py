@@ -84,6 +84,10 @@ class FixtureCase(unittest.TestCase):
         (self.fixture / AGENT).unlink()
         self.assert_rejected(AGENT + ": required file is missing")
 
+    def test_missing_boundaries_doc(self):
+        (self.fixture / "docs/repository-boundaries.md").unlink()
+        self.assert_rejected("docs/repository-boundaries.md: required file is missing")
+
     def test_missing_skill_reference(self):
         (self.fixture / SKILL_REF).unlink()
         self.assert_rejected(SKILL_REF + ": required file is missing")
