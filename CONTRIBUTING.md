@@ -54,7 +54,7 @@ Pre-release tags may be created from validated commits on `beta`. Stable release
 - Configure branch protection for both branches.
 - Do not rewrite existing Git history.
 
-All development PRs must explicitly target `beta`. Release PRs target `main`.
+Feature and fix PRs must explicitly target `beta`. Release and hotfix PRs target `main`.
 
 ### General Rules
 - Keep feature branches short-lived.
@@ -73,4 +73,6 @@ Before merging, record the review verdict on the pull request, resolve all criti
 - Run the validator from the repository root: `python scripts/validate_toolkit.py`
 - Run the unit tests: `python scripts/test_validate_toolkit.py`
 - Use `py` in place of `python` on Windows if that is how Python is installed.
-- Target `beta`.
+- Target the branch for your branch type. Feature and fix PRs target `beta`.
+  `release/*` and `hotfix/*` PRs target `main`. After a hotfix merges into
+  `main`, propagate it to `beta`.
