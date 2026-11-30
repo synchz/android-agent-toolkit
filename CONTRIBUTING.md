@@ -28,13 +28,13 @@ writing reusable assets.
 
 ### Mandatory Code Review
 Every pull request requires:
-- A ChatGPT code review before merging.
+- A documented code and architecture review before merging.
 - Review of correctness, architecture, security, maintainability and regression risks.
 - All critical and high-severity findings resolved.
 - Relevant tests and CI checks passing.
 - A documented review verdict attached to the PR.
 
-The maintainer must review the findings and explicitly approve the merge. AI review does not replace maintainer approval. No self-merging without completing these requirements.
+The maintainer must review the findings and explicitly approve the merge. No self-merging without completing these requirements.
 
 ### Versioning and Releases
 Follow Semantic Versioning `MAJOR.MINOR.PATCH`:
@@ -64,12 +64,9 @@ All development PRs must explicitly target `beta`. Release PRs target `main`.
 - Do not release automatically.
 - The maintainer owns final merge and release decisions.
 
-## Note on the AI review
+## Note on the review
 
-GitHub cannot enforce the AI review by itself. Until a status check does that,
-each pull request carries a written review verdict, and the maintainer works
-through a checklist before merging: the verdict is attached, critical and high
-findings are resolved, required checks pass, and the maintainer approves.
+Before merging, record the review verdict on the pull request, resolve all critical and high-severity findings, pass the relevant local tests and any configured required CI checks, and obtain explicit maintainer approval.
 
 ## Before you open a PR
 
