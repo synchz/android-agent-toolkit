@@ -1004,10 +1004,11 @@ class Validator:
                 for rule, description, pattern in SECRET_PATTERNS:
                     for match in pattern.finditer(line):
                         print_ = fingerprint(match.group(0))
-                        base = (rule, number, print_)
+                        base = (rule, print_)
                         seen[base] = seen.get(base, 0) + 1
-                        # The same occurrence in the staged and working copy
-                        # is one finding; two on one line are two.
+                        # The nth occurrence of a rule and fingerprint in the
+                        # staged and working copy is one finding wherever it
+                        # sits; repeats within one copy are separate findings.
                         if (base, seen[base]) in reported:
                             continue
                         reported.add((base, seen[base]))

@@ -1134,6 +1134,26 @@ class BoundaryCase(FixtureBase):
         errors = self.errors()
         self.assertEqual(len(errors), 2, errors)
 
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
+    def test_shifted_line_between_staged_and_working_copy_is_one_finding(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        staged_line = self.append_line("docs/status.md", "token " + token)
+        self.git("add", "docs/status.md")
+        path = self.fixture / "docs/status.md"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines.insert(staged_line - 1, "An inserted line.")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        allow = {("docs/status.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        with scrubbed_git_environ():
+            errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(errors, [])
+        with scrubbed_git_environ():
+            errors = validate_toolkit.validate(self.fixture, allowlist={})[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("line %d: " % staged_line, errors[0])
+
     def test_allowlist_reason_must_be_a_nonblank_string(self):
         token = "gh" + "p_" + "A1b2" * 9
         self.append_line("docs/architecture.md", "token " + token)
