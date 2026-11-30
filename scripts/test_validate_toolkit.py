@@ -1196,7 +1196,10 @@ class BoundaryCase(FixtureBase):
         path.parent.mkdir(parents=True)
         path.write_bytes(b"\x00")
         self.assertEqual(self.file_set().mode, "tree")
-        self.assert_rejected(self.PYCACHE + self.NOT_PUBLISHABLE)
+        # Tree mode now audits caches, so the file is publishable and is
+        # rejected as an unlinked supporting file instead.
+        self.assertIn(self.PYCACHE, self.file_set().paths)
+        self.assert_rejected(self.PYCACHE + ": supporting file is not linked")
 
     def test_tree_mode_audits_cache_directories(self):
         token = "gh" + "p_" + "A1b2" * 9
