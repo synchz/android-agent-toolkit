@@ -729,6 +729,27 @@ class BoundaryCase(FixtureBase):
         self.assert_rejected("vendor/sub: " + self.LINK_ERROR)
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_gitlink_directory_on_disk_is_not_descended_or_read(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.write("vendor/sub/README.md", "[gone](missing-target.md)\n")
+        self.write("vendor/sub/build.gradle", "plugins {}\n")
+        opened = []
+        real_read = validate_toolkit.Validator.read
+
+        def spy(validator, path):
+            opened.append(str(path))
+            return real_read(validator, path)
+
+        with mock.patch.object(validate_toolkit.Validator, "read", spy):
+            errors = self.errors()
+        self.assertTrue(any("vendor/sub: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([p for p in opened if "vendor" in p], opened)
+        self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_unavailable_falls_back_to_tree(self):
         self.git_init()
         with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
