@@ -656,7 +656,7 @@ _PLACEHOLDER = (
     r"|(?:example|sample|dummy|placeholder|redacted)(?:" + _PLACEHOLDER_WORDS + r")*"
     r")(?=[" + chr(34) + chr(39) + r"\s#,;()]|$))")
 _QUOTED = ("(?P<QN>[" + _QUOTE_CLASS + "])" + _PLACEHOLDER
-           + r"[^" + _QUOTE_CLASS + r"\s]{8,}(?P=QN)")
+           + r"(?:(?!(?P=QN))\S){8,}(?P=QN)")
 _UNQUOTED = (_PLACEHOLDER + r"[^\s" + _QUOTE_CLASS + r"#,;()]{8,}(?=$|[\s,;#])")
 
 # The private key header is assembled so that this file does not match it.
