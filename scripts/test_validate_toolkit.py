@@ -741,6 +741,55 @@ class BoundaryCase(FixtureBase):
         nested = self.fixture / "docs"
         self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
 
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_replacement_ref_does_not_hide_staged_secret(self):
+        self.git_init()
+        token, line = self.stage_secret_then_restore("docs/status.md")
+        self.commit("base")
+        staged = subprocess.run(
+            ["git", "-C", str(self.fixture), "rev-parse", ":docs/status.md"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        clean = subprocess.run(
+            ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
+            input="clean\n", capture_output=True, text=True, check=True).stdout.strip()
+        self.git("replace", staged, clean)
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_staged_blob_read_is_offline_and_unreplaced(self):
+        calls = []
+        real = subprocess.run
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            return real(command, *args, **kwargs)
+
+        self.git_init()
+        with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+            validate_toolkit.publishable_files(self.fixture)
+            validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
+        self.assertTrue(calls)
+        for command in calls:
+            self.assertIn("--no-lazy-fetch", command, command)
+            self.assertIn("--no-replace-objects", command, command)
+            self.assertLess(command.index("--no-lazy-fetch"), command.index("-C"))
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_work_tree_path_ending_in_space_stays_in_git_mode(self):
+        spaced = Path(self._tmp.name) / "spaced "
+        try:
+            spaced.mkdir()
+        except OSError:
+            self.skipTest("filesystem refuses a trailing space")
+        if not spaced.name.endswith(" "):
+            self.skipTest("filesystem strips a trailing space")
+        (spaced / "a.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(spaced), "init", "-q"], check=True,
+                       capture_output=True)
+        subprocess.run(["git", "-C", str(spaced), "add", "-A"], check=True,
+                       capture_output=True)
+        self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
+
     # secret scanner
     def append_line(self, relative, text):
         """Append text as a new last line and return its line number."""
