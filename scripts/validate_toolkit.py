@@ -516,6 +516,17 @@ def distributable_files(root):
     return sorted(found)
 
 
+def is_distributable_path(relative):
+    """True when the repo-relative POSIX path lies in the layout a consumer
+    copies (the same layout distributable_files walks on disk)."""
+    parts = relative.split("/")
+    if relative == DISTRIBUTED_TEMPLATE:
+        return True
+    if parts[:2] == [".claude", "agents"]:
+        return len(parts) > 2
+    return parts[:2] == [".claude", "skills"] and len(parts) > 3
+
+
 MAINTAINER_FILE_NAMES = {
     "CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json",
 }
@@ -968,7 +979,11 @@ class Validator:
 
     def check_distributable(self):
         publishable = set(self.file_set.paths)
-        for relative in distributable_files(self.root):
+        # Filesystem-discovered assets (catches ignored files a directory copy
+        # would include) plus index paths the same layout selects (catches a
+        # staged file that is missing on disk).
+        selected = {p for p in publishable if is_distributable_path(p)}
+        for relative in sorted(selected | set(distributable_files(self.root))):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:
                 self.boundary_error(
