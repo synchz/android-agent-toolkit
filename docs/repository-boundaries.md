@@ -83,12 +83,18 @@ python scripts/test_validate_toolkit.py
 
 Use `py` in place of `python` on Windows if that is how Python is installed.
 No private repository, account, token, environment variable or network
-access is needed, and no third-party package is installed. Git is optional;
-the commands also work on an unpacked archive.
+access is needed, and no third-party package is installed. Git is optional for
+the structural checks above; they also work on an unpacked archive.
 
 Runtime checks in a Claude Code session are described in
 [verification/smoke-test-architecture.md](verification/smoke-test-architecture.md)
-and need a signed-in Claude Code installation, nothing more.
+and need more than the structural checks:
+
+- a signed-in Claude Code installation;
+- a git checkout of the toolkit, because the procedure records a baseline with
+  git, so an unpacked archive cannot run it;
+- a fresh Claude Code session started from the toolkit root;
+- an empty scratch directory outside the toolkit.
 
 ## Sensitive files
 
