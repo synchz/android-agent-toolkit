@@ -272,9 +272,13 @@ class FixtureBase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
-    def errors(self):
+    def validate(self, **kwargs):
+        """validate() on the fixture; the one route for direct calls."""
         with scrubbed_git_environ():
-            return validate_toolkit.validate(self.fixture)[0]
+            return validate_toolkit.validate(self.fixture, **kwargs)
+
+    def errors(self):
+        return self.validate()[0]
 
     def run_cli(self, *extra, env=None, **kwargs):
         script = str(SCRIPTS / "validate_toolkit.py")
@@ -804,7 +808,8 @@ class BoundaryCase(FixtureBase):
         self.commit("right")
         merge = subprocess.run(
             ["git", "-C", str(self.fixture)] + list(self.GIT_IDENTITY)
-            + ["merge", "-q", "--no-edit", "left"],
+            + ["-c", "merge.ff=only", "merge", "-q", "--no-ff", "--no-edit",
+               "left"],
             capture_output=True, text=True, env=git_env())
         self.assertNotEqual(merge.returncode, 0, "fixture precondition: no conflict")
         self.assertIn("docs/status.md", self.file_set().unmerged)
@@ -1392,10 +1397,24 @@ class BoundaryCase(FixtureBase):
 
     def test_non_utf8_file_is_warned_not_failed(self):
         (self.fixture / "docs" / "diagram.bin").write_bytes(b"\xff\xfe\x00\x81binary")
-        errors, warnings = validate_toolkit.validate(self.fixture)
+        errors, warnings = self.validate()
         self.assertEqual(errors, [])
         self.assertTrue(any(w.startswith("[toolkit] docs/diagram.bin: not scanned for secrets")
                             for w in warnings), warnings)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_git_dir_does_not_redirect_direct_validate_calls(self):
+        other = Path(self._tmp.name) / "other-repo"
+        other.mkdir()
+        (other / ".env").write_text("X=1\n", encoding="utf-8")
+        for args in (["init", "-q", "--object-format=sha1"], ["add", ".env"]):
+            subprocess.run(["git", "-C", str(other)] + args, check=True,
+                           capture_output=True, env=git_env())
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            errors, _warnings = self.validate()
+            allowed = self.validate(allowlist={})[0]
+        self.assertEqual(errors, [])
+        self.assertEqual(allowed, [])
 
     # allowlist
     def test_allowlist_suppresses_exact_finding(self):
@@ -1403,7 +1422,7 @@ class BoundaryCase(FixtureBase):
         self.append_line("docs/architecture.md", "token " + token)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        self.assertEqual(validate_toolkit.validate(self.fixture, allowlist=allow)[0], [])
+        self.assertEqual(self.validate(allowlist=allow)[0], [])
 
     def test_allowlist_does_not_cover_another_file(self):
         token = "gh" + "p_" + "A1b2" * 9
@@ -1411,7 +1430,7 @@ class BoundaryCase(FixtureBase):
         self.append_line("docs/status.md", "token " + token)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("docs/status.md: line", errors[0])
 
@@ -1421,7 +1440,7 @@ class BoundaryCase(FixtureBase):
         self.append_line("docs/architecture.md", token + " " + key_id)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("(secret-aws-key-id, fingerprint %s)" % fingerprint(key_id), errors[0])
 
@@ -1431,14 +1450,14 @@ class BoundaryCase(FixtureBase):
         self.append_line("docs/architecture.md", "token " + new)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(old)):
                  "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertTrue(any(fingerprint(new) in e for e in errors), errors)
         self.assertTrue(any("stale allowlist entry" in e for e in errors), errors)
 
     def test_allowlist_rejects_non_secret_rule(self):
         self.write(".env", "x\n")
         allow = {(".env", "private-path", ""): "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertTrue(any("private-only path" in e for e in errors), errors)
         self.assertTrue(any("allowlist only covers secret-* rules" in e for e in errors),
                         errors)
@@ -1449,7 +1468,7 @@ class BoundaryCase(FixtureBase):
         second = self.append_line("docs/architecture.md", "again " + token)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("line %d: " % second, errors[0])
 
@@ -1458,7 +1477,7 @@ class BoundaryCase(FixtureBase):
         self.append_line("docs/architecture.md", "twice %s and %s" % (token, token))
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(fingerprint(token), errors[0])
 
@@ -1484,11 +1503,9 @@ class BoundaryCase(FixtureBase):
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         allow = {("docs/status.md", "secret-github-token", fingerprint(token)):
                  "synthetic example"}
-        with scrubbed_git_environ():
-            errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(errors, [])
-        with scrubbed_git_environ():
-            errors = validate_toolkit.validate(self.fixture, allowlist={})[0]
+        errors = self.validate(allowlist={})[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("line %d: " % staged_line, errors[0])
 
@@ -1499,7 +1516,7 @@ class BoundaryCase(FixtureBase):
             with self.subTest(reason=reason):
                 allow = {("docs/architecture.md", "secret-github-token",
                           fingerprint(token)): reason}
-                errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+                errors = self.validate(allowlist=allow)[0]
                 self.assertTrue(any("likely GitHub token" in e for e in errors), errors)
                 self.assertTrue(any("allowlist entry has no reason" in e for e in errors),
                                 errors)
@@ -1507,7 +1524,7 @@ class BoundaryCase(FixtureBase):
     def test_stale_allowlist_entry_rejected(self):
         allow = {("docs/architecture.md", "secret-github-token", "0" * 12):
                  "no longer present"}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("docs/architecture.md: stale allowlist entry", errors[0])
 
@@ -1515,7 +1532,7 @@ class BoundaryCase(FixtureBase):
         token = "gh" + "p_" + "A1b2" * 9
         self.append_line("docs/architecture.md", "token " + token)
         allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)): " "}
-        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        errors = self.validate(allowlist=allow)[0]
         self.assertTrue(any("allowlist entry has no reason" in e for e in errors), errors)
 
     def test_shipped_allowlist_is_empty(self):
