@@ -1240,6 +1240,50 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn("fatal", matching[0])
         self.assertEqual(result, 1)
 
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_uninspectable_checkout_fails_closed(self):
+        (self.fixture / ".git").mkdir()
+        real = subprocess.run
+
+        def refuse(command, *args, **kwargs):
+            if "--show-toplevel" in command:
+                return subprocess.CompletedProcess(
+                    command, 128, b"", b"fatal: dubious ownership in /secret/place")
+            return real(command, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", refuse):
+            with scrubbed_git_environ():
+                file_set = validate_toolkit.publishable_files(self.fixture)
+                errors, _ = self.validate()
+                result = validate_toolkit.main(["--root", str(self.fixture)])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertTrue(matching[0].startswith("[toolkit] "), matching[0])
+        self.assertNotIn("dubious", matching[0])
+        self.assertNotIn("/secret/place", matching[0])
+        self.assertEqual(result, 1)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_linked_git_entry_is_rejected_without_running_git(self):
+        external = self.outside("metadata")
+        external.mkdir(parents=True)
+        self.symlink(".git", external)
+        calls = []
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            raise AssertionError("git must not run")
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+            with scrubbed_git_environ():
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        self.assertNotIn(self._tmp.name, file_set.failure)
+
     def test_plain_directory_without_git_still_uses_tree_mode(self):
         self.assertFalse((self.fixture / ".git").exists())
         self.assertEqual(self.file_set().mode, "tree")

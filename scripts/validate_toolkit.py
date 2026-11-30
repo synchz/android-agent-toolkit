@@ -482,6 +482,17 @@ def _git_files(root):
     None."""
     if shutil.which("git") is None:
         return None
+    # A .git entry (directory, or file for a linked work tree) marks a
+    # checkout. Git must then be able to inspect it; tree mode is only for a
+    # root with no .git entry at all.
+    git_path = os.path.join(str(root), ".git")
+    git_entry = os.path.lexists(git_path)
+    if git_entry and is_link_or_junction(git_path):
+        # Git would read metadata outside the root before check_links reports it.
+        return _git_failure("the .git entry is a symbolic link or junction "
+                            "and is not followed")
+    uninspectable = (_git_failure("git could not inspect the checkout")
+                     if git_entry else None)
     try:
         # Root discovery needs no object reads, so it runs without the read
         # options and works on any git.
@@ -494,11 +505,11 @@ def _git_files(root):
         raw_top = top.stdout[:-1] if top.stdout.endswith(b"\n") else top.stdout
         top_path = os.fsdecode(raw_top)
         if top.returncode != 0 or not top_path:
-            return None
+            return uninspectable
         if Path(top_path).resolve() != root:
-            return None
+            return uninspectable
     except OSError:
-        return None
+        return uninspectable
     if not _git_supports_read_options():
         return _git_failure("this git does not support the safe read options "
                             "(%s)" % " ".join(GIT_READ_OPTIONS))
