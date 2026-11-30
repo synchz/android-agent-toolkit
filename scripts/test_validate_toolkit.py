@@ -800,10 +800,35 @@ class BoundaryCase(FixtureBase):
         self.assertTrue(any(fingerprint(new) in e for e in errors), errors)
         self.assertTrue(any("stale allowlist entry" in e for e in errors), errors)
 
-    def test_allowlist_covers_a_path_finding(self):
+    def test_allowlist_rejects_non_secret_rule(self):
         self.write(".env", "x\n")
         allow = {(".env", "private-path", ""): "synthetic example"}
-        self.assertEqual(validate_toolkit.validate(self.fixture, allowlist=allow)[0], [])
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertTrue(any("private-only path" in e for e in errors), errors)
+        self.assertTrue(any("allowlist only covers secret-* rules" in e for e in errors),
+                        errors)
+
+    def test_allowlist_entry_is_consumed_once(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        second = self.append_line("docs/architecture.md", "again " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("line %d: " % second, errors[0])
+
+    def test_allowlist_reason_must_be_a_nonblank_string(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        for reason in (False, None, 0, 1, True, ["x"]):
+            with self.subTest(reason=reason):
+                allow = {("docs/architecture.md", "secret-github-token",
+                          fingerprint(token)): reason}
+                errors = validate_toolkit.validate(self.fixture, allowlist=allow)[0]
+                self.assertTrue(any("likely GitHub token" in e for e in errors), errors)
+                self.assertTrue(any("allowlist entry has no reason" in e for e in errors),
+                                errors)
 
     def test_stale_allowlist_entry_rejected(self):
         allow = {("docs/architecture.md", "secret-github-token", "0" * 12):
