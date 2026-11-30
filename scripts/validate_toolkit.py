@@ -905,8 +905,11 @@ class Validator:
 
     def read_working_copy(self, relative):
         """Bytes of the working-tree file, or None when it is missing, not a
-        regular file or unreadable. Never follows a symbolic link."""
+        regular file or unreadable. Never follows a symbolic link, including
+        one on any parent directory (check_links has already reported it)."""
         path = os.path.join(str(self.root), *relative.split("/"))
+        if self.linked(path):
+            return None
         try:
             if not stat.S_ISREG(os.lstat(path).st_mode):
                 return None
