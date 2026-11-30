@@ -81,8 +81,10 @@ What this checks:
 Boundary audit file set: when root is the top of a git work tree, the
 publishable files are the tracked files plus untracked files that are not
 ignored ("file set: git"). Otherwise every file under root counts, as in a
-release archive ("file set: tree"). Git being missing or failing is a
-fallback, not an error. The summary line names the mode used. In git mode
+release archive ("file set: tree"). Git being missing, or root not being the
+top of a work tree, selects tree mode. In a confirmed work tree, a git that
+rejects the safe read options or an index that cannot be listed is a
+validation error, never a fall back. The summary line names the mode used. In git mode
 the secret scan reads the staged blob and the working copy of each path; an
 unmerged index entry or an unreadable staged blob is an error.
 
@@ -342,9 +344,11 @@ def _inside(path, parent):
 # mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
 # In git mode, index maps each stage-0 index path to (mode, oid) and unmerged
 # lists paths that have a conflict stage. links lists index entries that are
-# symbolic links or submodules. All three are empty in tree mode.
-FileSet = namedtuple("FileSet", "mode paths index unmerged links",
-                     defaults=(None, (), ()))
+# symbolic links or submodules. All three are empty in tree mode. failure is a
+# redacted reason when the root is a git work tree whose index could not be
+# read; paths are then empty and validation must fail, never fall back.
+FileSet = namedtuple("FileSet", "mode paths index unmerged links failure",
+                     defaults=(None, (), (), None))
 
 WALK_EXCLUDED = {".git", "__pycache__"}
 # The boundary audit skips only .git; caches can hold private or secret files.
@@ -445,8 +449,9 @@ def _any_link(root, path):
 
 # Global git options for every read: never fetch a missing object from a
 # promisor remote and never substitute a replacement object. Both need
-# an unsupported git fails closed (tree mode). Support is probed once by
-# running git with the options, not inferred from a version number.
+# an unsupported git fails closed: in a confirmed work tree it is a validation
+# error, never a fall back to tree mode. Support is probed once by running git
+# with the options, not inferred from a version number.
 GIT_READ_OPTIONS = ["--no-lazy-fetch", "--no-replace-objects"]
 
 
@@ -464,14 +469,24 @@ def _git_command(root, *args):
     return ["git"] + GIT_READ_OPTIONS + ["-C", str(root)] + list(args)
 
 
+def _git_failure(reason):
+    """A git-mode FileSet that makes validation fail. The reason is fixed text,
+    never git's stderr or a path."""
+    return FileSet("git", [], {}, (), (), reason)
+
+
 def _git_files(root):
-    """FileSet of index entries plus untracked-but-not-ignored files, or None
-    when git cannot describe root as the top of a work tree."""
-    if shutil.which("git") is None or not _git_supports_read_options():
+    """FileSet of index entries plus untracked-but-not-ignored files; None when
+    git is missing or root is not the top of a work tree (tree mode). Once root
+    is confirmed as a work tree top, a git problem is a failure FileSet, never
+    None."""
+    if shutil.which("git") is None:
         return None
     try:
+        # Root discovery needs no object reads, so it runs without the read
+        # options and works on any git.
         top = subprocess.run(
-            _git_command(root, "rev-parse", "--show-toplevel"),
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
             capture_output=True)
         # Read bytes: text mode would turn a carriage return in a directory
         # name into a newline and fail on undecodable names. Remove only
@@ -482,6 +497,12 @@ def _git_files(root):
             return None
         if Path(top_path).resolve() != root:
             return None
+    except OSError:
+        return None
+    if not _git_supports_read_options():
+        return _git_failure("this git does not support the safe read options "
+                            "(%s)" % " ".join(GIT_READ_OPTIONS))
+    try:
         staged = subprocess.run(
             _git_command(root, "ls-files", "-z", "--stage"),
             capture_output=True)
@@ -489,10 +510,10 @@ def _git_files(root):
             _git_command(root, "ls-files", "-z", "--others",
                          "--exclude-standard"),
             capture_output=True)
-        if staged.returncode != 0 or others.returncode != 0:
-            return None
     except OSError:
-        return None
+        return _git_failure("git could not be run to list the index")
+    if staged.returncode != 0 or others.returncode != 0:
+        return _git_failure("git failed to list the index")
     index, unmerged, links = {}, set(), set()
     for record in staged.stdout.decode("utf-8", "surrogateescape").split("\0"):
         if not record:
@@ -500,7 +521,7 @@ def _git_files(root):
         meta, _, name = record.partition("\t")
         fields = meta.split(" ")
         if len(fields) != 3 or not name:
-            return None
+            return _git_failure("git returned an index entry that cannot be parsed")
         mode, oid, stage = fields
         if mode in LINK_MODES:
             links.add(name)
@@ -553,8 +574,9 @@ def publishable_files(root):
     every untracked file that is not ignored, so a new private file is caught
     before it is staged and a force-added ignored file is caught because it
     is in the index. Anywhere else (no git, not a work tree, root inside
-    another repository, git error) every file under root counts, as it would
-    in a release archive, including cache directories.
+    another repository) every file under root counts, as it would in a release
+    archive, including cache directories. A git work tree whose index cannot
+    be read gives a FileSet with failure set, never tree mode.
     """
     root = Path(root).resolve()
     git_set = _git_files(root)
@@ -1138,6 +1160,11 @@ class Validator:
 
     def run(self):
         self.file_set = publishable_files(self.root)
+        if self.file_set.failure:
+            self.error(self.root, "git checkout cannot be audited from the "
+                       "index (%s); fix git or audit a clean archive instead"
+                       % self.file_set.failure)
+            return self.errors
         self.check_links()
         self.check_required_files()
         skill_names = self.check_skills()

@@ -1160,16 +1160,14 @@ class BoundaryCase(FixtureBase):
             validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
         self.assertTrue(calls)
         for command in calls:
-            if command[-1] == "version":  # the one-time option probe
-                continue
+            if command[-1] == "version" or "--show-toplevel" in command:
+                continue  # the option probe and worktree-root discovery
             self.assertIn("--no-lazy-fetch", command, command)
             self.assertIn("--no-replace-objects", command, command)
             self.assertLess(command.index("--no-lazy-fetch"), command.index("-C"))
 
-    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
-    def test_unsupported_git_read_options_fall_back_to_tree_mode(self):
+    def old_git_runner(self, calls):
         real = subprocess.run
-        calls = []
 
         def old_git(command, *args, **kwargs):
             calls.append(list(command))
@@ -1177,17 +1175,81 @@ class BoundaryCase(FixtureBase):
                 return subprocess.CompletedProcess(command, 129, b"", b"unknown option")
             return real(command, *args, **kwargs)
 
-        self.git_init()
+        return old_git
+
+    def with_unsupported_options(self, action):
+        calls = []
         probe = validate_toolkit._git_supports_read_options
         probe.cache_clear()
         try:
-            with mock.patch.object(validate_toolkit.subprocess, "run", old_git):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   self.old_git_runner(calls)):
                 with scrubbed_git_environ():
-                    mode = validate_toolkit.publishable_files(self.fixture).mode
+                    return action(), calls
         finally:
             probe.cache_clear()
-        self.assertEqual(mode, "tree")
-        self.assertEqual([c for c in calls if c[-1] != "version"], [], calls)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_git_read_options_fail_closed_in_a_checkout(self):
+        self.git_init()
+        result, calls = self.with_unsupported_options(
+            lambda: validate_toolkit.main(["--root", str(self.fixture)]))
+        self.assertEqual(result, 1)
+        reads = [c for c in calls if c[-1] != "version" and "--show-toplevel" not in c]
+        self.assertEqual(reads, [], calls)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_git_read_options_report_a_redacted_error(self):
+        self.git_init()
+        file_set, _ = self.with_unsupported_options(self.file_set)
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        errors, _ = self.with_unsupported_options(self.validate)[0]
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertTrue(matching[0].startswith("[toolkit] "), matching[0])
+        self.assertNotIn("unknown option", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_only_secret_never_passes_when_options_are_unsupported(self):
+        self.git_init()
+        self.stage_secret_then_restore("docs/status.md")
+        errors, _ = self.with_unsupported_options(self.validate)[0]
+        self.assertTrue(errors)
+        result, _ = self.with_unsupported_options(
+            lambda: validate_toolkit.main(["--root", str(self.fixture)]))
+        self.assertNotEqual(result, 0)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_index_enumeration_failure_fails_closed(self):
+        self.git_init()
+        real = subprocess.run
+
+        def broken(command, *args, **kwargs):
+            if "ls-files" in command and "--stage" in command:
+                return subprocess.CompletedProcess(command, 128, b"", b"fatal: secret path")
+            return real(command, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", broken):
+            with scrubbed_git_environ():
+                errors, _ = self.validate()
+                result = validate_toolkit.main(["--root", str(self.fixture)])
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertNotIn("fatal", matching[0])
+        self.assertEqual(result, 1)
+
+    def test_plain_directory_without_git_still_uses_tree_mode(self):
+        self.assertFalse((self.fixture / ".git").exists())
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_options_in_a_plain_directory_still_use_tree_mode(self):
+        file_set, _ = self.with_unsupported_options(self.file_set)
+        self.assertEqual(file_set.mode, "tree")
+        self.assertFalse(file_set.failure)
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_work_tree_path_ending_in_space_stays_in_git_mode(self):
