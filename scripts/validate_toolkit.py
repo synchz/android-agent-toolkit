@@ -57,6 +57,12 @@ What this checks:
       planning folders or example-app names
     - no Android/Gradle project has been bundled into the toolkit
 
+Boundary audit file set: when root is the top of a git work tree, the
+publishable files are the tracked files plus untracked files that are not
+ignored ("file set: git"). Otherwise every file under root counts, as in a
+release archive ("file set: tree"). Git being missing or failing is a
+fallback, not an error. The summary line names the mode used.
+
 What this cannot check:
     - whether Claude Code discovers or correctly invokes the skill or agent
     - whether the instructions are good, complete or produce correct output
@@ -69,8 +75,11 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
+import subprocess
 import sys
 import unicodedata
+from collections import namedtuple
 from pathlib import Path
 from urllib.parse import unquote as url_unquote
 
@@ -289,11 +298,73 @@ def _inside(path, parent):
         return False
 
 
+# -- boundary audit: file sets ------------------------------------------------
+
+# mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
+FileSet = namedtuple("FileSet", "mode paths")
+
+WALK_EXCLUDED = {".git", "__pycache__"}
+
+
+def _walk_files(root):
+    root = Path(root)
+    found = []
+    for path in root.rglob("*"):
+        parts = path.relative_to(root).parts
+        if WALK_EXCLUDED.intersection(parts) or not path.is_file():
+            continue
+        found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def _git_files(root):
+    """Tracked plus untracked-but-not-ignored files, or None when git cannot
+    describe root as the top of a work tree."""
+    if shutil.which("git") is None:
+        return None
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True)
+        if top.returncode != 0 or not top.stdout.strip():
+            return None
+        if Path(top.stdout.strip()).resolve() != root:
+            return None
+        listed = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard"],
+            capture_output=True)
+        if listed.returncode != 0:
+            return None
+    except OSError:
+        return None
+    names = listed.stdout.decode("utf-8", "surrogateescape").split("\0")
+    return sorted({name for name in names if name})
+
+
+def publishable_files(root):
+    """Return the FileSet that could reach the public repository.
+
+    In a git work tree whose top is root, that is every tracked file plus
+    every untracked file that is not ignored, so a new private file is caught
+    before it is staged and a force-added ignored file is caught because it
+    is in the index. Anywhere else (no git, not a work tree, root inside
+    another repository, git error) every file under root counts, as it would
+    in a release archive.
+    """
+    root = Path(root).resolve()
+    paths = _git_files(root)
+    if paths is not None:
+        return FileSet("git", paths)
+    return FileSet("tree", _walk_files(root))
+
+
 class Validator:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.errors = []
         self.warnings = []
+        self.file_set = None
 
     def rel(self, path):
         try:
@@ -505,6 +576,7 @@ class Validator:
                            "not bundle an application")
 
     def run(self):
+        self.file_set = publishable_files(self.root)
         self.check_required_files()
         skill_names = self.check_skills()
         self.check_agents(skill_names)
@@ -534,16 +606,20 @@ def main(argv=None):
         print("usage error: root is not a directory: %s" % root, file=sys.stderr)
         return 2
 
-    errors, warnings = validate(root)
+    validator = Validator(root)
+    validator.run()
+    errors, warnings = validator.errors, validator.warnings
+    mode = validator.file_set.mode
     for message in warnings:
         print("WARN  %s" % message)
     for message in errors:
         print("ERROR %s" % message)
     if errors:
-        print("FAILED: %d structural error(s), %d warning(s)" % (len(errors), len(warnings)))
+        print("FAILED: %d structural error(s), %d warning(s), file set: %s"
+              % (len(errors), len(warnings), mode))
         return 1
-    print("OK: structural checks passed, %d warning(s). This does not verify "
-          "Claude discovery or Android builds." % len(warnings))
+    print("OK: structural checks passed, %d warning(s), file set: %s. This does "
+          "not verify Claude discovery or Android builds." % (len(warnings), mode))
     return 0
 
 
