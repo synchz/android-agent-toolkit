@@ -853,6 +853,29 @@ class BoundaryCase(FixtureBase):
         self.symlink("docs/missing.md", self.outside("no-such-file.md"))
         self.assert_rejected("docs/missing.md: " + self.LINK_ERROR)
 
+    def test_link_below_nested_git_directory_is_reported(self):
+        nested = self.fixture / ".claude" / "skills" / "nested-skill" / ".git"
+        nested.mkdir(parents=True, exist_ok=True)
+        self.symlink(".claude/skills/nested-skill/.git/escape",
+                     self.outside("target.md"))
+        self.assert_rejected(".claude/skills/nested-skill/.git/escape: " + self.LINK_ERROR)
+
+    def test_unlistable_skills_directory_is_an_error_not_a_traceback(self):
+        real = Path.iterdir
+        skills = self.fixture / ".claude" / "skills"
+
+        def fail(path):
+            if path == skills:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(Path, "iterdir", fail):
+            errors = self.errors()
+            files = validate_toolkit.distributable_files(self.fixture)
+        self.assertTrue(any(".claude/skills: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertIsInstance(files, list)
+
     def test_unreadable_directory_fails_the_audit(self):
         if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
             self.skipTest("directory permissions are not enforced here")
@@ -1079,7 +1102,7 @@ class BoundaryCase(FixtureBase):
     def test_undecodable_worktree_path_does_not_raise(self):
         self.make_worktree_named(os.fsdecode(b"work\xfftree"))
         self.git_init()
-        self.assertIn(self.file_set().mode, ("git", "tree"))
+        self.assertEqual(self.file_set().mode, "git")
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_link_inside_a_checked_out_gitlink_is_not_walked(self):
@@ -1306,7 +1329,7 @@ class BoundaryCase(FixtureBase):
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_every_git_call_uses_the_resolved_absolute_path(self):
         self.git_init()
-        trusted = os.path.abspath(shutil.which("git"))
+        trusted = os.path.realpath(shutil.which("git"))
         calls = []
         real = subprocess.run
 
@@ -1353,6 +1376,45 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(file_set.mode, "git")
         self.assertTrue(file_set.failure)
         self.assertNotIn(self._tmp.name, file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_alternate_index_is_refused_not_trusted(self):
+        self.git_init()
+        bogus = Path(self._tmp.name) / "alt-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(bogus)}):
+            file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_git_dir_is_refused_not_trusted(self):
+        self.git_init()
+        other = Path(self._tmp.name) / "other-repo"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True,
+                       capture_output=True, env=git_env())
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertTrue(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_symlink_into_the_root_is_refused(self):
+        if os.name == "nt":
+            self.skipTest("symbolic links are not portable here")
+        self.git_init()
+        real = self.fake_git_location(self.fixture / "bin")
+        os.chmod(real, 0o755)
+        outside = Path(self._tmp.name) / "path-dir"
+        outside.mkdir()
+        os.symlink(real, str(outside / "git"))
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which",
+                               return_value=str(outside / "git")):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertTrue(file_set.failure)
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_git_in_the_current_directory_is_refused(self):
@@ -1675,6 +1737,14 @@ class BoundaryCase(FixtureBase):
             tail = "-x9Q7z2Lm"  # synthetic, mixes letters and digits
             for text in ["pass" + "word = " + '"' + word + tail + '"',
                          "pass" + "word: " + word + tail]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, True)
+
+    def test_quoted_value_with_delimiter_after_a_placeholder_word_is_reported(self):
+        for value in ["example;x9Q7z2Lm", "example,x9Q7z2Lm", "redacted#x9Q7z2Lm",
+                      "your-password;x9Q7z2Lm"]:
+            for text in ["pass" + "word = " + '"' + value + '"',
+                         "pass" + "word: " + "'" + value + "'"]:
                 with self.subTest(text=text):
                     self.assert_assignment(text, True)
 

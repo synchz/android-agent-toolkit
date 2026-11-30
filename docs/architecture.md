@@ -164,8 +164,10 @@ entry that git refuses to inspect (for example an ownership check) is a
 validation error; the validator never falls back to tree mode there and does
 not bypass git's ownership check. A `.git` entry that is a symbolic link or
 junction is rejected before git runs. The validator runs one git executable,
-resolved from `PATH` once and used by its absolute path; a git located inside
-the audit root or the current directory is not run. A root with a `.git`
+resolved from `PATH` once and used by its resolved absolute path; a git whose
+listing directory or link target is inside the audit root or the current
+directory is not run. A git that does not read the root's own `.git` and
+index (an inherited `GIT_DIR` or `GIT_INDEX_FILE`) is a validation error. A root with a `.git`
 entry and no git on `PATH` is a validation error too. Tree mode is used only
 when git is missing or unusable and the root has no `.git` entry, or the root
 is not the top of a work tree (a standalone directory or an archive).

@@ -377,7 +377,7 @@ def is_link_or_junction(path):
     return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _lexical_walk(base, exclude=(), prune=(), problems=None):
+def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     """Return (files, links): sorted POSIX paths relative to base. Every name
     is tested for being a symbolic link before anything else; links are
     listed, never resolved or descended, so dangling links and links to
@@ -387,7 +387,8 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None):
     submodules) are not descended. When problems is a list, a
     (relative path, message) pair is appended for every directory that cannot
     be listed and every entry that is neither a regular file nor a
-    directory; messages never hold an absolute path."""
+    directory; messages never hold an absolute path. Names in top_exclude are
+    skipped only directly under base."""
     base = str(base)
     files, links = [], []
 
@@ -412,7 +413,8 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None):
         for name in dirnames:
             if is_link_or_junction(os.path.join(current, name)):
                 links.append(prefix + name)
-            elif name not in exclude and prefix + name not in prune:
+            elif (name not in exclude and prefix + name not in prune
+                  and not (prefix == "" and name in top_exclude)):
                 kept.append(name)
         dirnames[:] = sorted(kept)
         for name in filenames:
@@ -464,12 +466,17 @@ def _resolve_git(root):
     found = shutil.which("git")
     if found is None:
         return None, False
-    path = os.path.abspath(found)
-    directory = os.path.normcase(os.path.realpath(os.path.dirname(path)))
+    listed = os.path.abspath(found)
+    # Check both where PATH lists git and where the link finally lands, and
+    # run the resolved file, so the file checked is the file launched.
+    path = os.path.realpath(listed)
     here = os.path.normcase(os.path.realpath(os.getcwd()))
     top = os.path.normcase(os.path.realpath(str(root)))
-    if directory == here or directory == top or directory.startswith(top + os.sep):
-        return None, True
+    for candidate in (os.path.dirname(listed), os.path.dirname(path)):
+        directory = os.path.normcase(os.path.realpath(candidate))
+        if (directory == here or directory == top
+                or directory.startswith(top + os.sep)):
+            return None, True
     return path, False
 
 
@@ -491,6 +498,39 @@ def _git_failure(reason):
     """A git-mode FileSet that makes validation fail. The reason is fixed text,
     never git's stderr or a path."""
     return FileSet("git", [], {}, (), (), reason)
+
+
+def _git_rev_parse(git, root, *options):
+    """Output of 'git rev-parse <options>' as a path string, or None."""
+    done = subprocess.run([git, "-C", str(root), "rev-parse"] + list(options),
+                          capture_output=True)
+    out = done.stdout[:-1] if done.stdout.endswith(b"\n") else done.stdout
+    return os.fsdecode(out) if done.returncode == 0 and out else None
+
+
+def _git_location_is_default(git, root):
+    """True when git reads the checkout's own repository and index. The
+    validator never reads os.environ, so instead of scrubbing inherited GIT_DIR,
+    GIT_INDEX_FILE and similar variables it asks git where it is looking and
+    refuses to run when that is not <root>/.git and its own index."""
+    try:
+        git_dir = _git_rev_parse(git, root, "--absolute-git-dir")
+        index = _git_rev_parse(git, root, "--git-path", "index")
+        if git_dir is None or index is None:
+            return False
+        expected = os.path.join(str(root), ".git")
+        if os.path.isfile(expected):
+            with open(expected, "rb") as handle:
+                line = handle.readline().decode("utf-8", "replace").strip()
+            if not line.startswith("gitdir:"):
+                return False
+            expected = os.path.join(str(root), line[len("gitdir:"):].strip())
+        same = lambda a, b: (os.path.normcase(os.path.realpath(a))
+                             == os.path.normcase(os.path.realpath(b)))
+        index = os.path.join(str(root), index) if not os.path.isabs(index) else index
+        return same(git_dir, expected) and same(index, os.path.join(git_dir, "index"))
+    except OSError:
+        return False
 
 
 def _git_files(root):
@@ -534,6 +574,10 @@ def _git_files(root):
             return uninspectable
     except OSError:
         return uninspectable
+    if not _git_location_is_default(git, root):
+        return _git_failure("git is redirected away from the checkout's own "
+                            ".git (for example by GIT_DIR or GIT_INDEX_FILE) "
+                            "and was not trusted")
     if not _git_supports_read_options(git):
         return _git_failure("this git does not support the safe read options "
                             "(%s)" % " ".join(GIT_READ_OPTIONS))
@@ -646,8 +690,11 @@ def distributable_files(root, prune=()):
     bases = []
     skills = root / ".claude" / "skills"
     if skills.is_dir() and not _any_link(root, skills):
-        bases += sorted(p for p in skills.iterdir()
-                        if p.is_dir() and not is_link_or_junction(p))
+        try:
+            bases += sorted(p for p in skills.iterdir()
+                            if p.is_dir() and not is_link_or_junction(p))
+        except OSError:
+            pass  # check_skills reports the unlistable directory
     agents = root / ".claude" / "agents"
     if agents.is_dir() and not _any_link(root, agents):
         bases.append(agents)
@@ -733,14 +780,20 @@ _QUOTE_CLASS = chr(34) + chr(39)
 # A value is a placeholder only when a whole token has one of these forms; a
 # value that merely starts with a placeholder word is still a literal.
 _PLACEHOLDER_WORDS = r"[-_](?:[a-z]+|\d+)"
-_PLACEHOLDER = (
+def _placeholder(end):
+    """Negative lookahead for a whole placeholder token followed by end."""
+    return (
     r"(?!(?:<[^<>\s]*>|\$\{[^{}\s]*\}|\{[^{}\s]*\}|\$[a-z_][a-z0-9_]*"
     r"|%[a-z_][\w.]*%|\*{4,}|x{4,}(?:-x{4,})*"
     r"|your(?:" + _PLACEHOLDER_WORDS + r")+"
     r"|change[-_]?me\d*"
     r"|(?:example|sample|dummy|placeholder|redacted)(?:" + _PLACEHOLDER_WORDS + r")*"
-    r")(?=[" + chr(34) + chr(39) + r"\s#,;()]|$))")
-_QUOTED = ("(?P<QN>[" + _QUOTE_CLASS + "])" + _PLACEHOLDER
+    r")(?=" + end + r"))")
+
+
+_PLACEHOLDER = _placeholder(r"[" + chr(34) + chr(39) + r"\s#,;()]|$")
+# Inside quotes the closing quote ends the token; ';' or ',' are value text.
+_QUOTED = ("(?P<QN>[" + _QUOTE_CLASS + "])" + _placeholder(r"(?P=QN)")
            + r"(?:(?!(?P=QN))\S){8,}(?P=QN)")
 _UNQUOTED = (_PLACEHOLDER + r"[^\s" + _QUOTE_CLASS + r"#,;()]{8,}(?=$|[\s,;#])")
 
@@ -857,8 +910,8 @@ class Validator:
         nothing outside the repository is read or published through them."""
         found = set(self.file_set.links)
         problems = []
-        found.update(_lexical_walk(self.root, {".git"}, set(self.file_set.links),
-                                   problems)[1])
+        found.update(_lexical_walk(self.root, (), set(self.file_set.links),
+                                   problems, top_exclude={".git"})[1])
         for relative, message in sorted(set(problems)):
             self.error(self.root / relative, message)
         self.links = sorted(found)
@@ -893,8 +946,14 @@ class Validator:
         names = set()
         if not skills_dir.is_dir() or self.linked(skills_dir):
             return names
-        for skill_dir in sorted(p for p in skills_dir.iterdir()
-                                if p.is_dir() and not self.linked(p)):
+        try:
+            skill_dirs = sorted(p for p in skills_dir.iterdir()
+                                if p.is_dir() and not self.linked(p))
+        except OSError:
+            self.error(skills_dir, "directory cannot be listed; the audit is "
+                       "incomplete")
+            return names
+        for skill_dir in skill_dirs:
             skill_file = skill_dir / "SKILL.md"
             if self.linked(skill_file):
                 continue
