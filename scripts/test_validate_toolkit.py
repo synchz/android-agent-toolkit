@@ -1175,6 +1175,29 @@ class BoundaryCase(FixtureBase):
             with self.subTest(text=text):
                 self.assert_assignment(text, False)
 
+    PLACEHOLDER_WORDS = ["sample", "your", "example", "changeme", "placeholder",
+                         "dummy", "redacted", "xxxx"]
+
+    def test_values_that_only_start_with_a_placeholder_word_are_reported(self):
+        for word in self.PLACEHOLDER_WORDS:
+            tail = "-x9Q7z2Lm"  # synthetic, mixes letters and digits
+            for text in ["pass" + "word = " + '"' + word + tail + '"',
+                         "pass" + "word: " + word + tail]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, True)
+
+    def test_whole_placeholder_forms_are_not_secrets(self):
+        for value in ["your-password-here", "your_api_key_here", "changeme",
+                      "change-me", "changeme123", "example", "example-value-123",
+                      "sample-token", "dummy_value", "placeholder", "redacted",
+                      "xxxxxxxx", "XXXX-XXXX", "********", "<token-goes-here>",
+                      "${SECRET_VALUE}", "{secret_value}", "%SECRET_VALUE%",
+                      "$SECRET_VALUE"]:
+            for text in ["pass" + "word = " + '"' + value + '"',
+                         "pass" + "word: " + value]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, False)
+
     def test_non_utf8_file_is_warned_not_failed(self):
         (self.fixture / "docs" / "diagram.bin").write_bytes(b"\xff\xfe\x00\x81binary")
         errors, warnings = validate_toolkit.validate(self.fixture)
