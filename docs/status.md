@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 12 November 2026
+Last updated: 1 December 2026
 
 **Toolkit implemented; Android generation not yet verified.**
 
@@ -11,7 +11,7 @@ Last updated: 12 November 2026
 | `android-select-architecture` skill | Yes | No | No |
 | `android-architect` agent | Yes | No | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
-| `validate_toolkit.py` | Fixture tests pass | Not applicable | Not applicable |
+| `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
 
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
   nothing about whether the instructions work.
@@ -22,7 +22,9 @@ Last updated: 12 November 2026
   built and ran with recorded results. No consumer project exists yet.
 
 Commands, exit codes and environment are in
-[verification/bootstrap.md](verification/bootstrap.md).
+[verification/bootstrap.md](verification/bootstrap.md). The boundary audit is
+recorded in
+[verification/repository-boundaries.md](verification/repository-boundaries.md).
 
 ## Pending checks
 

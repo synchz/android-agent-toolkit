@@ -1,0 +1,76 @@
+# Repository boundaries verification record
+
+Date: 1 December 2026
+Scope: the boundary audit added to `scripts/validate_toolkit.py` (F01.02):
+file-set selection, private path rejection, secret scan, distributable asset
+check, and the boundaries document.
+
+**Evidence level: structurally valid only.** The validator and its fixture
+tests were run. No Claude Code session discovered or invoked anything, and no
+Android project was built.
+
+## Environment
+
+| Item | Value |
+|---|---|
+| Operating system | Linux |
+| Python (`python3`) | 3.13.5 |
+| Git | 2.47.3 |
+| Revision | `feat/epic-1-foundation`, after `1c8fa03` |
+
+## Commands and results
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Validator, git mode | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+| Validator, tree mode | `git archive HEAD \| tar -x -C <tmp>`, then `python3 scripts/validate_toolkit.py --root <tmp>` | 0 | `file set: tree` |
+| Negative check, ignored file | `touch .env`, then the validator, then remove `.env` | 0 | No finding. `.env` is ignored by `.gitignore` line 10, and git mode audits only tracked and untracked-unignored files |
+| Negative check, untracked private path | Create `planning/notes.md` (untracked), then the validator | 1 | `ERROR [toolkit] planning/notes.md: private-only path (private-path: planning directory)` |
+| Negative check, forced add | `git add -f .env`, then the validator, then unstage and remove | 1 | `ERROR [toolkit] .env: private-only path (private-path: environment file)` |
+| History scan | Manual scan of `git log -p --all` | not applicable | 0 matches (see below) |
+| Full suite | `python3 scripts/test_validate_toolkit.py` | | Full suite: PENDING |
+
+The plan expected the plain `touch .env` check to exit 1. It exits 0 because
+git mode skips ignored files. This is the intended design: an ignored file is
+never committed, so it is not part of the publishable set. The same file fails
+once it is force-added, which is the case that matters. The `planning/`
+check shows that an untracked, unignored private path is caught.
+
+### Manual history scan
+
+Run by hand, not by the validator. `git log -p --all` was searched for these
+patterns: private key block headers, `ghp_` and `gho_` style GitHub tokens,
+`github_pat_`, `sk-ant-`, `AKIA` and `ASIA` access key ids, and `AIza` keys.
+Result: 0 matches. The scan is a one-off. It does not run in the validator,
+and it cannot find secret formats outside this list.
+
+### Red-then-green test counts
+
+Recovered from earlier Claude Code session transcripts by searching for
+`unittest` summary lines. They show the test-first runs for the validator
+work. They are not a record of one clean sequence, and the transcripts do not
+tie each run to a commit.
+
+| Tests run | Red result | Later result |
+|---|---|---|
+| 34 | `FAILED (errors=1)` | `OK` |
+| 41 | `FAILED (errors=7)` | `Ran 41 tests`, no failure line captured |
+| 45 | `FAILED (failures=19)`, then `FAILED (failures=1)` | `Ran 45 tests`, no failure line captured |
+| 57 | `FAILED (failures=20, errors=8)` | `Ran 57 tests`, no failure line captured |
+| 61 | `FAILED (failures=4, errors=1)` | `OK` |
+
+The commit message for `1c8fa03` records 66 tests passing locally. That
+number is from the commit message, not from a transcript line recovered here.
+
+Full suite: PENDING
+
+## Not run
+
+- Windows, including `py` as the launcher.
+- A Python 3.8 interpreter. Only 3.13.5 was used, so the 3.8 minimum is
+  unchecked.
+- Continuous integration. None exists.
+- A Claude Code session using any asset (exercised in Claude).
+- A consumer project build (verified in Android).
+- Detection of confidential prose, such as names of organisations or people.
+  This relies on review. See [../repository-boundaries.md](../repository-boundaries.md).
