@@ -60,8 +60,14 @@ A consumer copies exactly:
 | `templates/consumer-claude-guidance.md` | Merged into the app's own `CLAUDE.md`, never copied over it |
 
 Nothing else is copied: not this repository's `CLAUDE.md`, `docs/`,
-`scripts/` or `.gitignore`. Everything a skill needs therefore has to live
-inside its own directory. The step-by-step procedure is in
+`scripts/`, `.gitignore` or any other file under `templates/`. Everything a
+skill needs therefore has to live inside its own directory.
+
+The validator derives the distributable set from exactly this table. Every
+entry under a skill directory or `.claude/agents/` counts, including caches
+such as `__pycache__` and files that git ignores, because a copy of the
+directory takes them too. Any such file that is not in the publishable file
+set fails the check. The step-by-step procedure is in
 [installation.md](installation.md).
 
 ## Standalone public development

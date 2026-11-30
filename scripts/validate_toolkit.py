@@ -58,10 +58,12 @@ Toolkit conventions checked (stricter than Claude Code):
                      Google keys, credential names assigned a literal);
                      values are never printed, only a fingerprint; files
                      that are not UTF-8 get a warning
-      distributable  the files a consumer copies (each skill directory,
-                     .claude/agents/, templates/) hold no maintainer-only or
-                     private file name, agents are top-level .md files only,
-                     and every such file is in the publishable set
+      distributable  the files a consumer copies (every entry in each skill
+                     directory and in .claude/agents/, including caches and
+                     ignored files, plus DISTRIBUTED_TEMPLATE) hold no
+                     maintainer-only or private file name, agents are
+                     top-level .md files only, and every such file is in
+                     the publishable set
       allowlist      every BOUNDARY_ALLOWLIST entry has a reason and
                      suppresses exactly one current finding
 
@@ -483,23 +485,33 @@ def publishable_files(root):
     return FileSet("tree", _walk_files(root), {}, (), ())
 
 
+# The one template a consumer merges, per docs/repository-boundaries.md.
+DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
+
+
 def distributable_files(root):
-    """Return sorted POSIX paths, relative to root, that a consumer copies:
-    every file in each .claude/skills/<name>/ directory, everything under
-    .claude/agents/ and everything under templates/. Derived from the
-    layout, not from a list of asset names."""
+    """Return sorted POSIX paths, relative to root, that a consumer copies,
+    following the copy rules in docs/repository-boundaries.md exactly:
+    DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
+    directory and everything under .claude/agents/. Nothing is excluded
+    inside those directories, so caches, .git and ignored files count.
+    Symbolic links are not followed; check_links reports them."""
     root = Path(root).resolve()
     found = []
+    template = root / DISTRIBUTED_TEMPLATE
+    if template.is_file() and not _any_link(root, template):
+        found.append(DISTRIBUTED_TEMPLATE)
+    bases = []
     skills = root / ".claude" / "skills"
     if skills.is_dir() and not _any_link(root, skills):
-        for skill_dir in sorted(p for p in skills.iterdir()
-                                if p.is_dir() and not p.is_symlink()):
-            found += [skill_dir.relative_to(root).as_posix() + "/" + name
-                      for name in _walk_files(skill_dir)]
-    for base in (root / ".claude" / "agents", root / "templates"):
-        if base.is_dir() and not _any_link(root, base):
-            found += [base.relative_to(root).as_posix() + "/" + name
-                      for name in _walk_files(base)]
+        bases += sorted(p for p in skills.iterdir()
+                        if p.is_dir() and not p.is_symlink())
+    agents = root / ".claude" / "agents"
+    if agents.is_dir() and not _any_link(root, agents):
+        bases.append(agents)
+    for base in bases:
+        found += [base.relative_to(root).as_posix() + "/" + name
+                  for name in _lexical_walk(base)[0]]
     return sorted(found)
 
 

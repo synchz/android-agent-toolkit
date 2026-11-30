@@ -143,7 +143,7 @@ that breaks these.
 | YAML outside the subset the validator can read (nested mappings, flow mappings, anchors) | May be valid for Claude Code; the validator cannot tell, so it stops |
 | No private-only path in the publishable file set (personal settings, `CLAUDE.local.md`, env files, keystores, keys, `planning/`, unpublished `.claude/` content) | Keeps private material out of the public repository |
 | No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential names assigned a literal) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value. No diagnostic prints a link target or a frontmatter value; frontmatter findings name the file, line and field |
-| Files a consumer copies hold no maintainer or private file, nothing but Markdown directly in `.claude/agents/`, and nothing ignored or outside the reviewed file set | Consumers copy whole skill directories and agent files, so what is there ships |
+| Files a consumer copies hold no maintainer or private file, nothing but Markdown directly in `.claude/agents/`, and nothing ignored or outside the reviewed file set | Consumers copy whole skill directories and agent files, so what is there ships. The set is derived from the copy rules in [repository-boundaries.md](repository-boundaries.md): each skill directory, `.claude/agents/` and `templates/consumer-claude-guidance.md`, counting every entry including caches and ignored files |
 
 The boundary rules run on the publishable file set. In a git checkout that is
 tracked files plus untracked files that are not ignored, and the summary line
