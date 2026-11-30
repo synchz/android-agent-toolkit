@@ -148,7 +148,8 @@ that breaks these.
 The boundary rules run on the publishable file set. In a git checkout that is
 tracked files plus untracked files that are not ignored, and the summary line
 says `file set: git`. Without git, or with `--root` on a plain directory, it
-is every file under the root except `.git` and `__pycache__`, and the line
+is every file under the root except `.git` (cache directories such as
+`__pycache__` are audited), and the line
 says `file set: tree`. Ignored files are not audited in git mode, so a file
 such as `.env` fails only once it is tracked or force-added. In git mode the
 secret scan reads both the staged copy of each file and its working copy, so

@@ -348,6 +348,8 @@ FileSet = namedtuple("FileSet", "mode paths index unmerged links",
                      defaults=(None, (), ()))
 
 WALK_EXCLUDED = {".git", "__pycache__"}
+# The boundary audit skips only .git; caches can hold private or secret files.
+AUDIT_WALK_EXCLUDED = {".git"}
 REGULAR_FILE_MODES = {"100644", "100755"}
 LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
 
@@ -379,8 +381,8 @@ def _lexical_walk(base, exclude=(), prune=()):
     return sorted(files), sorted(links)
 
 
-def _walk_files(root):
-    return _lexical_walk(root, WALK_EXCLUDED)[0]
+def _audit_walk_files(root):
+    return _lexical_walk(root, AUDIT_WALK_EXCLUDED)[0]
 
 
 def _any_link(root, path):
@@ -492,13 +494,13 @@ def publishable_files(root):
     before it is staged and a force-added ignored file is caught because it
     is in the index. Anywhere else (no git, not a work tree, root inside
     another repository, git error) every file under root counts, as it would
-    in a release archive.
+    in a release archive, including cache directories.
     """
     root = Path(root).resolve()
     git_set = _git_files(root)
     if git_set is not None:
         return git_set
-    return FileSet("tree", _walk_files(root), {}, (), ())
+    return FileSet("tree", _audit_walk_files(root), {}, (), ())
 
 
 # The one template a consumer merges, per docs/repository-boundaries.md.
