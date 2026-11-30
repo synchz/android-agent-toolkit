@@ -1046,8 +1046,21 @@ class Validator:
                                "line %d: link leaves the skill directory, so it "
                                "would break when the skill is copied %s"
                                % (number, where))
-                elif not destination.exists():
-                    self.error(path, "line %d: broken link %s" % (number, where))
+                elif self.linked(destination) or _any_link(self.root, destination):
+                    # Already reported as a link; exists() would follow it.
+                    continue
+                else:
+                    try:
+                        present = destination.exists()
+                    except OSError as exc:
+                        reason = exc.__class__.__name__
+                        if exc.strerror:
+                            reason += ": " + exc.strerror
+                        self.error(path, "line %d: link target cannot be checked "
+                                   "(%s) %s" % (number, reason, where))
+                        continue
+                    if not present:
+                        self.error(path, "line %d: broken link %s" % (number, where))
 
     def check_no_android_project(self):
         for path in self.walk():
@@ -1086,7 +1099,10 @@ class Validator:
         regular file or unreadable. Never follows a symbolic link, including
         one on any parent directory (check_links has already reported it)."""
         path = os.path.join(str(self.root), *relative.split("/"))
-        if self.linked(path):
+        # lstat every actual component from the root rather than comparing
+        # spellings with recorded links: a case-insensitive filesystem lets
+        # docs/swapdir name the junction recorded as docs/SWAPDIR.
+        if self.linked(path) or _any_link(self.root, path):
             return None
         try:
             if not stat.S_ISREG(os.lstat(path).st_mode):
