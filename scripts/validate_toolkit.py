@@ -546,13 +546,15 @@ def publishable_files(root):
 DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
 
 
-def distributable_files(root):
+def distributable_files(root, prune=()):
     """Return sorted POSIX paths, relative to root, that a consumer copies,
     following the copy rules in docs/repository-boundaries.md exactly:
     DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
     directory and everything under .claude/agents/. Nothing is excluded
     inside those directories, so caches, .git and ignored files count.
-    Symbolic links are not followed; check_links reports them."""
+    Symbolic links are not followed; check_links reports them. Directories
+    named in prune (root-relative POSIX paths of recorded submodules) are not
+    descended."""
     root = Path(root).resolve()
     found = []
     template = root / DISTRIBUTED_TEMPLATE
@@ -567,8 +569,9 @@ def distributable_files(root):
     if agents.is_dir() and not _any_link(root, agents):
         bases.append(agents)
     for base in bases:
-        found += [base.relative_to(root).as_posix() + "/" + name
-                  for name in _lexical_walk(base)[0]]
+        start = base.relative_to(root).as_posix() + "/"
+        inner = {p[len(start):] for p in prune if p.startswith(start)}
+        found += [start + name for name in _lexical_walk(base, (), inner)[0]]
     return sorted(found)
 
 
@@ -760,7 +763,8 @@ class Validator:
         nothing outside the repository is read or published through them."""
         found = set(self.file_set.links)
         problems = []
-        found.update(_lexical_walk(self.root, {".git"}, (), problems)[1])
+        found.update(_lexical_walk(self.root, {".git"}, set(self.file_set.links),
+                                   problems)[1])
         for relative, message in sorted(set(problems)):
             self.error(self.root / relative, message)
         self.links = sorted(found)
@@ -1066,7 +1070,7 @@ class Validator:
         # would include) plus index paths the same layout selects (catches a
         # staged file that is missing on disk).
         selected = {p for p in publishable if is_distributable_path(p)}
-        for relative in sorted(selected | set(distributable_files(self.root))):
+        for relative in sorted(selected | set(distributable_files(self.root, self.links))):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:
                 self.boundary_error(
