@@ -1246,6 +1246,18 @@ class BoundaryCase(FixtureBase):
         self.assert_assignment("pass" + "word = " + "'" + value + '"', False)
         self.assert_assignment("pass" + "word = " + "'" + value + "'", True)
 
+    def test_quoted_value_may_contain_the_other_quote_character(self):
+        head, tail = "Zq8" + "fT3", "vLm9x"
+        for text in ["pass" + "word = '" + head + '"' + tail + "'",
+                     "pass" + "word = \"" + head + "'" + tail + '"',
+                     "pass" + "word: '" + head + '"' + tail + "'",
+                     "api" + "_key \"" + head + "'" + tail + '"']:
+            with self.subTest(text=text):
+                self.assert_assignment(text, True)
+
+    def test_quoted_value_with_the_other_quote_still_needs_length(self):
+        self.assert_assignment("pass" + "word = 'a\"b'", False)
+
     def test_unquoted_placeholders_are_not_secrets(self):
         for text in ["pass" + "word: <your-password>",
                      "api" + "_key=${API_KEY}",
