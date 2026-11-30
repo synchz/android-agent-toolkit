@@ -451,12 +451,14 @@ def _git_files(root):
     if shutil.which("git") is None or not _git_supports_read_options():
         return None
     try:
-        top =subprocess.run(
+        top = subprocess.run(
             _git_command(root, "rev-parse", "--show-toplevel"),
-            capture_output=True, text=True)
-        # Remove only git's final line terminator; a directory name may
-        # itself end in whitespace.
-        top_path = top.stdout[:-1] if top.stdout.endswith("\n") else top.stdout
+            capture_output=True)
+        # Read bytes: text mode would turn a carriage return in a directory
+        # name into a newline and fail on undecodable names. Remove only
+        # git's final line terminator; a name may itself end in whitespace.
+        raw_top = top.stdout[:-1] if top.stdout.endswith(b"\n") else top.stdout
+        top_path = os.fsdecode(raw_top)
         if top.returncode != 0 or not top_path:
             return None
         if Path(top_path).resolve() != root:
@@ -570,6 +572,8 @@ def distributable_files(root, prune=()):
         bases.append(agents)
     for base in bases:
         start = base.relative_to(root).as_posix() + "/"
+        if any(start.startswith(p + "/") or start == p + "/" for p in prune):
+            continue
         inner = {p[len(start):] for p in prune if p.startswith(start)}
         found += [start + name for name in _lexical_walk(base, (), inner)[0]]
     return sorted(found)
