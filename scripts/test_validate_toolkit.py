@@ -1390,6 +1390,77 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(file_set.paths, ["cafÃ©.md", "nÃ©w.md"])
         self.assertIn("cafÃ©.md", file_set.index)
 
+    def test_working_copy_read_checks_real_path_components(self):
+        """The index spells a path docs/swapdir/note.md while the walk
+        recorded the link as docs/SWAPDIR. On a case-insensitive filesystem
+        both name one junction, so the guard must test the real components."""
+        external = self.outside("swap")
+        external.mkdir(parents=True)
+        (external / "note.md").write_text("outside content\n", encoding="utf-8")
+        self.symlink("docs/SWAPDIR", external)
+        real_lstat, real_islink = os.lstat, os.path.islink
+        real_open = open
+
+        def fold(path):
+            """Resolve each component case-insensitively, as Windows would."""
+            parts = Path(str(path)).parts
+            current = Path(parts[0])
+            for part in parts[1:]:
+                try:
+                    names = os.listdir(str(current))
+                except OSError:
+                    return str(path)
+                match = [n for n in names if n.casefold() == part.casefold()]
+                current = current / (match[0] if match else part)
+            return str(current)
+
+        validator = validate_toolkit.Validator(self.fixture)
+        validator.links = ["docs/SWAPDIR"]
+        with mock.patch.object(os, "lstat", lambda p, *a, **k: real_lstat(fold(p), *a, **k)):
+            with mock.patch.object(os.path, "islink", lambda p: real_islink(fold(p))):
+                with mock.patch.object(validate_toolkit, "open",
+                                       lambda p, *a, **k: real_open(fold(p), *a, **k),
+                                       create=True):
+                    data = validator.read_working_copy("docs/swapdir/note.md")
+        self.assertIsNone(data)
+        self.assertEqual(validator.errors, [])
+
+    def test_markdown_link_beneath_a_reported_link_skips_exists(self):
+        external = self.outside("linked")
+        external.mkdir(parents=True)
+        self.symlink("docs/linkdir", external)
+        self.write("docs/extra.md", "[x](linkdir/x.md)\n")
+        real_exists = Path.exists
+
+        def exists(path):
+            if "linkdir" in str(path):
+                raise PermissionError(13, "Permission denied")
+            return real_exists(path)
+
+        with mock.patch.object(Path, "exists", exists):
+            errors = self.errors()
+        self.assertTrue(any("docs/linkdir: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([e for e in errors if "docs/extra.md" in e and "broken" in e],
+                         errors)
+
+    def test_markdown_exists_failure_is_a_redacted_error(self):
+        self.write("docs/extra.md", "[x](locked-target.md)\n")
+        real_exists = Path.exists
+
+        def exists(path):
+            if path.name == "locked-target.md":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_exists(path)
+
+        with mock.patch.object(Path, "exists", exists):
+            errors = self.errors()
+        matching = [e for e in errors if e.startswith("[toolkit] docs/extra.md: ")]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertIn("cannot be checked", matching[0])
+        self.assertNotIn("locked-target", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
     def test_plain_directory_without_git_still_uses_tree_mode(self):
         self.assertFalse((self.fixture / ".git").exists())
         self.assertEqual(self.file_set().mode, "tree")
