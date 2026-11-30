@@ -149,7 +149,10 @@ tracked files plus untracked files that are not ignored, and the summary line
 says `file set: git`. Without git, or with `--root` on a plain directory, it
 is every file under the root except `.git` and `__pycache__`, and the line
 says `file set: tree`. Ignored files are not audited in git mode, so a file
-such as `.env` fails only once it is tracked or force-added.
+such as `.env` fails only once it is tracked or force-added. In git mode the
+secret scan reads both the staged copy of each file and its working copy, so
+a secret that is staged but no longer on disk is still found. An unmerged
+index entry, or a staged copy that git cannot read, fails the run.
 
 A secret finding can be accepted with one exact entry in the in-code
 allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a

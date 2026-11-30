@@ -77,7 +77,9 @@ Boundary audit file set: when root is the top of a git work tree, the
 publishable files are the tracked files plus untracked files that are not
 ignored ("file set: git"). Otherwise every file under root counts, as in a
 release archive ("file set: tree"). Git being missing or failing is a
-fallback, not an error. The summary line names the mode used.
+fallback, not an error. The summary line names the mode used. In git mode
+the secret scan reads the staged blob and the working copy of each path; an
+unmerged index entry or an unreadable staged blob is an error.
 
 What this cannot check:
     - whether Claude Code discovers or correctly invokes the skill or agent
@@ -91,8 +93,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -318,9 +322,12 @@ def _inside(path, parent):
 # -- boundary audit: file sets ------------------------------------------------
 
 # mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
-FileSet = namedtuple("FileSet", "mode paths")
+# In git mode, index maps each stage-0 index path to (mode, oid) and unmerged
+# lists paths that have a conflict stage. Both are empty in tree mode.
+FileSet = namedtuple("FileSet", "mode paths index unmerged", defaults=(None, ()))
 
 WALK_EXCLUDED = {".git", "__pycache__"}
+REGULAR_FILE_MODES = {"100644", "100755"}
 
 
 def _walk_files(root):
@@ -335,8 +342,8 @@ def _walk_files(root):
 
 
 def _git_files(root):
-    """Tracked plus untracked-but-not-ignored files, or None when git cannot
-    describe root as the top of a work tree."""
+    """FileSet of index entries plus untracked-but-not-ignored files, or None
+    when git cannot describe root as the top of a work tree."""
     if shutil.which("git") is None:
         return None
     try:
@@ -347,16 +354,66 @@ def _git_files(root):
             return None
         if Path(top.stdout.strip()).resolve() != root:
             return None
-        listed = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+        staged = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--stage"],
+            capture_output=True)
+        others = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--others",
              "--exclude-standard"],
             capture_output=True)
-        if listed.returncode != 0:
+        if staged.returncode != 0 or others.returncode != 0:
             return None
     except OSError:
         return None
-    names = listed.stdout.decode("utf-8", "surrogateescape").split("\0")
-    return sorted({name for name in names if name})
+    index, unmerged = {}, set()
+    for record in staged.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if not record:
+            continue
+        meta, _, name = record.partition("\t")
+        fields = meta.split(" ")
+        if len(fields) != 3 or not name:
+            return None
+        mode, oid, stage = fields
+        if stage == "0":
+            index[name] = (mode, oid)
+        else:
+            unmerged.add(name)
+    untracked = {name for name in
+                 others.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
+    paths = sorted(set(index) | unmerged | untracked)
+    return FileSet("git", paths, index, tuple(sorted(unmerged)))
+
+
+def _read_blobs(root, oids):
+    """Map each oid to its object bytes, or to None when git cannot read it.
+    Uses one 'git cat-file --batch' process."""
+    found = {oid: None for oid in oids}
+    if not oids:
+        return found
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "--batch"],
+            input=("\n".join(oids) + "\n").encode("ascii"), capture_output=True)
+    except OSError:
+        return found
+    if result.returncode != 0:
+        return found
+    data, position = result.stdout, 0
+    for oid in oids:
+        end = data.find(b"\n", position)
+        if end < 0:
+            break
+        header = data[position:end].split(b" ")
+        position = end + 1
+        if len(header) != 3:
+            continue
+        try:
+            size = int(header[2])
+        except ValueError:
+            break
+        found[oid] = data[position:position + size]
+        position += size + 1
+    return found
 
 
 def publishable_files(root):
@@ -370,10 +427,10 @@ def publishable_files(root):
     in a release archive.
     """
     root = Path(root).resolve()
-    paths = _git_files(root)
-    if paths is not None:
-        return FileSet("git", paths)
-    return FileSet("tree", _walk_files(root))
+    git_set = _git_files(root)
+    if git_set is not None:
+        return git_set
+    return FileSet("tree", _walk_files(root), {}, ())
 
 
 def distributable_files(root):
@@ -724,23 +781,69 @@ class Validator:
                 self.boundary_error(relative, "private-path",
                                     "private-only path (private-path: %s)" % reason)
 
+    def check_index(self):
+        for relative in self.file_set.unmerged:
+            self.error(self.root / relative,
+                       "unmerged index entry (index: resolve the conflict first)")
+
+    def read_working_copy(self, relative):
+        """Bytes of the working-tree file, or None when it is missing, not a
+        regular file or unreadable. Never follows a symbolic link."""
+        path = os.path.join(str(self.root), *relative.split("/"))
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return None
+            with open(path, "rb") as handle:
+                return handle.read()
+        except OSError:
+            return None
+
     def check_secrets(self):
+        """Scan the staged blob (git mode) and the working copy of every
+        publishable path. A finding is reported once even when both copies
+        hold it."""
+        index = self.file_set.index or {}
+        oids = sorted({oid for mode, oid in index.values() if mode in REGULAR_FILE_MODES})
+        blobs = _read_blobs(self.root, oids) if oids else {}
         for relative in self.file_set.paths:
-            path = self.root / relative
-            if not path.is_file():
-                continue
+            sources = []
+            staged = None
+            entry = index.get(relative)
+            if entry is not None and entry[0] in REGULAR_FILE_MODES:
+                staged = blobs.get(entry[1])
+                if staged is None:
+                    self.error(self.root / relative,
+                               "staged copy cannot be read (index: the object is "
+                               "missing or git failed; it was not scanned)")
+                else:
+                    sources.append(staged)
+            working = self.read_working_copy(relative)
+            if working is not None and working != staged:
+                sources.append(working)
+            self.scan_for_secrets(relative, sources)
+
+    def scan_for_secrets(self, relative, sources):
+        reported, warned = set(), False
+        for data in sources:
             try:
-                text = path.read_bytes().decode("utf-8")
-            except (OSError, UnicodeDecodeError):
-                self.warn(path, "not scanned for secrets (not readable as UTF-8 text)")
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                if not warned:
+                    self.warn(self.root / relative,
+                              "not scanned for secrets (not readable as UTF-8 text)")
+                    warned = True
                 continue
             for number, line in enumerate(text.splitlines(), start=1):
                 for rule, description, pattern in SECRET_PATTERNS:
                     for match in pattern.finditer(line):
+                        print_ = fingerprint(match.group(0))
+                        if (rule, number, print_) in reported:
+                            continue
+                        reported.add((rule, number, print_))
                         self.boundary_error(
                             relative, rule,
                             "line %d: likely %s (%s, fingerprint %s)"
-                            % (number, description, rule, fingerprint(match.group(0))),
+                            % (number, description, rule, print_),
                             match.group(0))
 
     def check_distributable(self):
@@ -783,6 +886,7 @@ class Validator:
         self.check_agents(skill_names)
         self.check_markdown()
         self.check_no_android_project()
+        self.check_index()
         self.check_private_paths()
         self.check_secrets()
         self.check_distributable()

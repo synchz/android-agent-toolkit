@@ -479,6 +479,95 @@ class BoundaryCase(FixtureBase):
                 finally:
                     (self.fixture / relative).unlink()
 
+    # staged and working copies
+    GIT_IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false")
+
+    def commit(self, message):
+        self.git(*(self.GIT_IDENTITY + ("commit", "-q", "--no-verify", "-m", message)))
+
+    def stage_secret_then_restore(self, relative):
+        """Stage relative with a token appended, then put back the original
+        working text. Return (token, line number of the staged token)."""
+        token = "gh" + "p_" + "A1b2" * 9
+        path = self.fixture / relative
+        original = path.read_text(encoding="utf-8")
+        line = self.append_line(relative, "token " + token)
+        self.git("add", relative)
+        path.write_text(original, encoding="utf-8")
+        return token, line
+
+    def assert_secret_reported(self, relative, line, rule="secret-github-token"):
+        errors = self.errors()
+        expected = "%s: line %d: " % (relative, line)
+        self.assertTrue(any(expected in e and "(%s, fingerprint " % rule in e
+                            for e in errors),
+                        "expected %r with %s, got: %r" % (expected, rule, errors))
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_scans_staged_secret_with_clean_working_copy(self):
+        self.git_init()
+        _, line = self.stage_secret_then_restore("docs/status.md")
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_scans_staged_secret_deleted_on_disk(self):
+        self.git_init()
+        _, line = self.stage_secret_then_restore("docs/status.md")
+        (self.fixture / "docs/status.md").unlink()
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_scans_unstaged_working_copy(self):
+        self.git_init()
+        line = self.append_line("docs/status.md", "token " + "gh" + "p_" + "A1b2" * 9)
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_scans_untracked_unignored_file(self):
+        self.git_init()
+        self.write("docs/notes.md", "token " + "gh" + "p_" + "A1b2" * 9 + "\n")
+        self.assertIn("docs/notes.md", self.file_set().paths)
+        self.assert_secret_reported("docs/notes.md", 1)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_staged_and_working_secret_reported_once(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/status.md", "token " + token)
+        self.git("add", "docs/status.md")
+        self.append("docs/status.md", "More text.\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(fingerprint(token), errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_rejects_unmerged_index_entry(self):
+        self.git_init()
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "left")
+        self.append("docs/status.md", "Left side.\n")
+        self.git("add", "docs/status.md")
+        self.commit("left")
+        self.git("checkout", "-q", "-b", "right", "HEAD~1")
+        self.append("docs/status.md", "Right side.\n")
+        self.git("add", "docs/status.md")
+        self.commit("right")
+        merge = subprocess.run(
+            ["git", "-C", str(self.fixture)] + list(self.GIT_IDENTITY)
+            + ["merge", "-q", "--no-edit", "left"],
+            capture_output=True, text=True)
+        self.assertNotEqual(merge.returncode, 0, "fixture precondition: no conflict")
+        self.assertIn("docs/status.md", self.file_set().unmerged)
+        self.assert_rejected("docs/status.md: unmerged index entry (index")
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_fails_on_unreadable_index_blob(self):
+        self.git_init()
+        self.git("update-index", "--add", "--info-only", "--cacheinfo",
+                 "100644,%s,docs/ghost.md" % ("1" * 40))
+        self.assert_rejected("docs/ghost.md: staged copy cannot be read (index")
+
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_unavailable_falls_back_to_tree(self):
         self.git_init()
