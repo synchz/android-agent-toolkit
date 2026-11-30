@@ -80,22 +80,35 @@ ENVIRONMENT_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv"}
 
 
 def environment_or_network_uses(source):
-    """Return descriptions of environment reads and network imports."""
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        modules = []
+    """Return descriptions of environment reads and network imports. Names
+    bound to the os module by 'import os' or 'import os as x' are tracked, and
+    for 'from pkg import member' the qualified member (pkg.member) is checked
+    as well as the package."""
+    def is_network(module):
+        return any(module == n or module.startswith(n + ".") for n in NETWORK_MODULES)
+
+    tree = ast.parse(source)
+    os_names = {"os"}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            modules = [node.module]
+            os_names.update(alias.asname for alias in node.names
+                            if alias.name == "os" and alias.asname)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += ["import %s" % a.name for a in node.names if is_network(a.name)]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             if node.module == "os":
                 found += ["from os import %s" % a.name for a in node.names
                           if a.name in ENVIRONMENT_NAMES]
-        for module in modules:
-            if any(module == n or module.startswith(n + ".") for n in NETWORK_MODULES):
-                found.append("import %s" % module)
+            if is_network(node.module):
+                found.append("import %s" % node.module)
+            else:
+                found += ["import %s.%s" % (node.module, a.name)
+                          for a in node.names
+                          if is_network("%s.%s" % (node.module, a.name))]
         if (isinstance(node, ast.Attribute) and node.attr in ENVIRONMENT_NAMES
-                and isinstance(node.value, ast.Name) and node.value.id == "os"):
+                and isinstance(node.value, ast.Name) and node.value.id in os_names):
             found.append("os.%s" % node.attr)
     return found
 
@@ -168,18 +181,46 @@ def _reject_linked_source(root, relative):
             raise ValueError("fixture source is linked, not copied: %s" % relative)
 
 
-def copy_publishable(destination, root=None):
-    """Copy the files that could be published, so a maintainer's ignored
-    local files never leak into a fixture. Linked sources are refused."""
+# Product files a fixture needs when git cannot list them. This is a fixed
+# list, deliberately independent of the validator's own file-set fallback
+# (which in tree mode includes ignored local files such as
+# .claude/settings.local.json).
+MANIFEST_FILES = (".gitattributes", ".gitignore", "CLAUDE.md", "CONTRIBUTING.md",
+                  "LICENSE", "NOTICE", "README.md")
+MANIFEST_DIRECTORIES = (".claude/skills", ".claude/agents", "docs", "scripts",
+                        "templates")
+
+
+def fixture_manifest(root):
+    """Sorted POSIX paths of the product files to copy into a fixture: the
+    tracked plus untracked-not-ignored files from plain git when it can list
+    them, otherwise MANIFEST_FILES and MANIFEST_DIRECTORIES."""
+    root = Path(root)
+    if shutil.which("git") is not None:
+        try:
+            listing = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                 "--exclude-standard"], capture_output=True, env=git_env())
+        except OSError:
+            listing = None
+        if listing is not None and listing.returncode == 0:
+            names = listing.stdout.decode("utf-8", "surrogateescape").split("\0")
+            return sorted(n for n in names if n and "__pycache__" not in n.split("/"))
+    found = [name for name in MANIFEST_FILES if (root / name).is_file()]
+    for directory in MANIFEST_DIRECTORIES:
+        for current, dirnames, filenames in os.walk(str(root / directory)):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for name in filenames:
+                found.append(Path(current, name).relative_to(root).as_posix())
+    return sorted(found)
+
+
+def copy_publishable(destination, root=None, manifest=None):
+    """Copy the product files listed by fixture_manifest (or manifest), so a
+    maintainer's ignored local files never leak into a fixture. Linked
+    sources are refused."""
     root = Path(ROOT if root is None else root)
-    helper = getattr(validate_toolkit, "publishable_files", None)
-    if helper is None:
-        shutil.copytree(root, destination,
-                        ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        return
-    with scrubbed_git_environ():
-        relatives = helper(root).paths
-    for relative in relatives:
+    for relative in (fixture_manifest(root) if manifest is None else manifest):
         source = root / relative
         _reject_linked_source(root, relative)
         if source.is_file():
@@ -247,7 +288,8 @@ class FixtureBase(unittest.TestCase):
                        capture_output=True, text=True, env=git_env())
 
     def git_init(self):
-        self.git("init", "-q")
+        # Fixtures use 40-digit object ids, so pin the hash algorithm.
+        self.git("init", "-q", "--object-format=sha1")
         self.git("add", "-A")
 
     def assert_rejected(self, fragment):
@@ -284,10 +326,8 @@ class FixtureCase(FixtureBase):
         (source / "plain.md").write_text("x\n", encoding="utf-8")
         outside = self.outside("target.md")
         outside.write_text("secret\n", encoding="utf-8")
-        fake = validate_toolkit.FileSet("tree", ["plain.md"], {}, (), ())
-        with mock.patch.object(validate_toolkit, "publishable_files",
-                               return_value=fake):
-            copy_publishable(Path(self._tmp.name) / "ok", root=source)
+        copy_publishable(Path(self._tmp.name) / "ok", root=source,
+                         manifest=["plain.md"])
         self.assertTrue((Path(self._tmp.name) / "ok" / "plain.md").is_file())
         try:
             os.symlink(str(outside), str(source / "link.md"))
@@ -296,12 +336,33 @@ class FixtureCase(FixtureBase):
         except (OSError, NotImplementedError):
             self.skipTest("cannot create symbolic links here")
         for relative in ("link.md", "linkdir/inner.md"):
-            fake = validate_toolkit.FileSet("tree", [relative], {}, (), ())
-            with self.subTest(path=relative), mock.patch.object(
-                    validate_toolkit, "publishable_files", return_value=fake):
+            with self.subTest(path=relative):
                 with self.assertRaises(ValueError):
                     copy_publishable(Path(self._tmp.name) / ("bad-" + relative[:4]),
-                                     root=source)
+                                     root=source, manifest=[relative])
+
+    def test_fixture_manifest_excludes_ignored_local_files_without_git(self):
+        source = Path(self._tmp.name) / "source"
+        for relative in ("README.md", "docs/status.md", ".claude/skills/s/SKILL.md",
+                         ".claude/settings.local.json", "docs/__pycache__/x.pyc"):
+            (source / relative).parent.mkdir(parents=True, exist_ok=True)
+            (source / relative).write_text("x\n", encoding="utf-8")
+        with mock.patch.object(shutil, "which", return_value=None):
+            manifest = fixture_manifest(source)
+        self.assertEqual(manifest, [".claude/skills/s/SKILL.md", "README.md",
+                                    "docs/status.md"])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_fixture_manifest_excludes_ignored_local_files_with_git(self):
+        source = Path(self._tmp.name) / "source"
+        for relative, text in ((".gitignore", "settings.local.json\n"),
+                               ("README.md", "x\n"),
+                               (".claude/settings.local.json", "{}\n")):
+            (source / relative).parent.mkdir(parents=True, exist_ok=True)
+            (source / relative).write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "init", "-q"], check=True,
+                       capture_output=True, env=git_env())
+        self.assertEqual(fixture_manifest(source), [".gitignore", "README.md"])
 
     def test_unmodified_copy_passes(self):
         self.assertEqual(self.errors(), [])
@@ -860,11 +921,22 @@ class BoundaryCase(FixtureBase):
             opened.append(str(file))
             return real_open(file, *args, **kwargs)
 
-        with mock.patch("builtins.open", spy):
+        structural = []
+        real_read = validate_toolkit.Validator.read
+
+        def read_spy(validator, path):
+            structural.append(str(path))
+            return real_read(validator, path)
+
+        with mock.patch("builtins.open", spy), mock.patch.object(
+                validate_toolkit.Validator, "read", read_spy):
             errors = self.errors()
         self.assertTrue(any("docs/swapdir: " + self.LINK_ERROR in e for e in errors),
                         errors)
-        self.assertFalse([p for p in opened if "swapdir" in p], opened)
+        self.assertTrue(structural, "fixture precondition: Validator.read not called")
+        swapdir = os.path.join("docs", "swapdir")
+        self.assertFalse([p for p in opened + structural if swapdir in p],
+                         opened + structural)
         self.assertFalse([e for e in errors if fingerprint(token) in e], errors)
         result = self.run_cli()
         output = result.stdout + result.stderr
@@ -1079,8 +1151,21 @@ class BoundaryCase(FixtureBase):
         """Append text as a new last line and return its line number."""
         path = self.fixture / relative
         original = path.read_text(encoding="utf-8")
-        path.write_text(original + text + "\n", encoding="utf-8")
+        separator = "\n" if original and not original.endswith(("\n", "\r")) else ""
+        path.write_text(original + separator + text + "\n", encoding="utf-8")
         return len(original.splitlines()) + 1
+
+    def test_append_line_separates_an_unterminated_last_line(self):
+        for original, expected, number in [("only", "only\nnext\n", 2),
+                                           ("a\nb", "a\nb\nnext\n", 3),
+                                           ("a\n", "a\nnext\n", 2),
+                                           ("", "next\n", 1)]:
+            with self.subTest(original=original):
+                self.write("docs/appended.md", original)
+                self.assertEqual(self.append_line("docs/appended.md", "next"), number)
+                self.assertEqual(
+                    (self.fixture / "docs/appended.md").read_text(encoding="utf-8"),
+                    expected)
 
     def test_secret_patterns_detected(self):
         for target in ["docs/architecture.md", SKILL_REF]:
@@ -1433,6 +1518,17 @@ class BoundaryCase(FixtureBase):
         bad = ("import os\nimport socket\nfrom urllib.request import urlopen\n"
                "from os import getenv\nx = os.environ['A']\ny = os.getenv('B')\n")
         self.assertEqual(len(environment_or_network_uses(bad)), 5)
+
+    def test_environment_and_network_audit_sees_aliases_and_members(self):
+        self.assertEqual(
+            environment_or_network_uses("from urllib import request\n"),
+            ["import urllib.request"])
+        aliased = ("import os as operating_system\n"
+                   "value = operating_system.getenv('C')\n")
+        self.assertEqual(environment_or_network_uses(aliased), ["os.getenv"])
+        self.assertEqual(
+            environment_or_network_uses("from urllib import parse\nimport os.path\n"),
+            [])
 
     # public dependency audit
     def test_scripts_import_only_stdlib(self):
