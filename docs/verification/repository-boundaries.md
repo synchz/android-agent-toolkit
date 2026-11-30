@@ -17,6 +17,7 @@ Android project was built.
 | Python (`python3`) | 3.13.5 |
 | Git | 2.47.3 |
 | Revision | `feat/epic-1-foundation`, after `1c8fa03` |
+| Tested commit (full suite runs) | `182784c` |
 
 ## Commands and results
 
@@ -62,14 +63,13 @@ tie each run to a commit.
 
 The commit message for `1c8fa03` records 66 tests passing locally. That
 number is from the commit message, not from a transcript line recovered here.
-
-Full suite: PENDING
+The counts in the table above are incomplete historical fail-first records,
+not a full account of every red run.
 
 ## Not run
 
 - Windows, including `py` as the launcher.
-- A Python 3.8 interpreter. Only 3.13.5 was used, so the 3.8 minimum is
-  unchecked.
+- Python 3.8 was not exercised. The full suite passed on Python 3.11.18 and 3.13.5.
 - Continuous integration. None exists.
 - A Claude Code session using any asset (exercised in Claude).
 - A consumer project build (verified in Android).
