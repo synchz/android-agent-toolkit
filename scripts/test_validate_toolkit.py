@@ -997,6 +997,62 @@ class BoundaryCase(FixtureBase):
             len([e for e in errors if sub + ": " + self.LINK_ERROR in e]), 1, errors)
         self.assertFalse([e for e in errors if sub + "/" in e], errors)
 
+    # Windows junctions: simulated, because these tests run on any platform.
+    def junction_dir(self):
+        (self.fixture / "docs" / "jn").mkdir()
+        (self.fixture / "docs" / "jn" / "inside.md").write_text("x\n", encoding="utf-8")
+        return str(self.fixture / "docs" / "jn")
+
+    def test_junction_helper_uses_isjunction_when_available(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            self.assertTrue(validate_toolkit.is_link_or_junction(target))
+            self.assertFalse(validate_toolkit.is_link_or_junction(
+                str(self.fixture / "docs")))
+
+    def test_junction_helper_falls_back_to_reparse_point_attribute(self):
+        target = self.junction_dir()
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            attributes = 0x400 if str(path) == target else 0
+            return mock.Mock(st_mode=result.st_mode, st_file_attributes=attributes)
+
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", None,
+                               create=True), \
+                mock.patch.object(validate_toolkit.os, "lstat", fake_lstat):
+            self.assertTrue(validate_toolkit.is_link_or_junction(target))
+            self.assertFalse(validate_toolkit.is_link_or_junction(
+                str(self.fixture / "docs")))
+
+    def test_junction_helper_without_any_junction_support_is_islink(self):
+        target = self.junction_dir()
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", None,
+                               create=True):
+            self.assertFalse(validate_toolkit.is_link_or_junction(target))
+
+    def test_walk_records_a_junction_and_does_not_descend(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            files, links = validate_toolkit._lexical_walk(self.fixture)
+        self.assertIn("docs/jn", links)
+        self.assertFalse([f for f in files if f.startswith("docs/jn/")], files)
+
+    def test_any_link_sees_a_junction_above_the_path(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            self.assertTrue(validate_toolkit._any_link(
+                self.fixture, Path(target) / "inside.md"))
+            self.assertFalse(validate_toolkit._any_link(
+                self.fixture, self.fixture / "docs" / "status.md"))
+
     def make_worktree_named(self, name):
         """Point self.fixture at a copy of the product files in a directory
         called name, or skip when the filesystem refuses that name."""

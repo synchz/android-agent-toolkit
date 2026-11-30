@@ -353,6 +353,25 @@ REGULAR_FILE_MODES = {"100644", "100755"}
 LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
 
 
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def is_link_or_junction(path):
+    """True for a symbolic link or a Windows directory junction. os.path.islink
+    is False for a junction, so also ask os.path.isjunction (Python 3.12+) or,
+    on older Pythons, test the reparse-point attribute where lstat has it."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        attributes = os.lstat(path).st_file_attributes
+    except (OSError, AttributeError):
+        return False
+    return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def _lexical_walk(base, exclude=(), prune=(), problems=None):
     """Return (files, links): sorted POSIX paths relative to base. Every name
     is tested for being a symbolic link before anything else; links are
@@ -386,13 +405,13 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None):
         prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
         kept = []
         for name in dirnames:
-            if os.path.islink(os.path.join(current, name)):
+            if is_link_or_junction(os.path.join(current, name)):
                 links.append(prefix + name)
             elif name not in exclude and prefix + name not in prune:
                 kept.append(name)
         dirnames[:] = sorted(kept)
         for name in filenames:
-            if os.path.islink(os.path.join(current, name)):
+            if is_link_or_junction(os.path.join(current, name)):
                 links.append(prefix + name)
             elif name not in exclude:
                 try:
@@ -419,7 +438,7 @@ def _any_link(root, path):
     root, path = Path(root), Path(path)
     for part in path.relative_to(root).parts:
         root = root / part
-        if root.is_symlink():
+        if is_link_or_junction(root):
             return True
     return False
 
@@ -566,7 +585,7 @@ def distributable_files(root, prune=()):
     skills = root / ".claude" / "skills"
     if skills.is_dir() and not _any_link(root, skills):
         bases += sorted(p for p in skills.iterdir()
-                        if p.is_dir() and not p.is_symlink())
+                        if p.is_dir() and not is_link_or_junction(p))
     agents = root / ".claude" / "agents"
     if agents.is_dir() and not _any_link(root, agents):
         bases.append(agents)
