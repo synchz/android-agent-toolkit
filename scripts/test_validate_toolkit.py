@@ -248,7 +248,8 @@ class FixtureCase(FixtureBase):
     def test_missing_skill_reference(self):
         (self.fixture / SKILL_REF).unlink()
         self.assert_rejected(SKILL_REF + ": required file is missing")
-        self.assert_rejected("broken link 'references/clean-architecture.md'")
+        self.assert_rejected("broken link (link target fingerprint %s)"
+                             % fingerprint("references/clean-architecture.md"))
 
     # skill metadata
     def test_skill_without_frontmatter(self):
@@ -354,7 +355,8 @@ class FixtureCase(FixtureBase):
 
     def test_agent_preloads_missing_skill(self):
         self.edit(AGENT, "  - android-select-architecture", "  - android-missing-skill")
-        self.assert_rejected("preloaded skill 'android-missing-skill' does not exist")
+        self.assert_rejected("preloaded skill (fingerprint %s) does not exist"
+                             % fingerprint("android-missing-skill"))
 
     def test_agent_name_differs_from_file(self):
         self.edit(AGENT, "name: android-architect", "name: architect")
@@ -363,7 +365,8 @@ class FixtureCase(FixtureBase):
     # links and portability
     def test_broken_link_in_docs(self):
         self.append("README.md", "\nSee [missing](docs/does-not-exist.md).\n")
-        self.assert_rejected("broken link 'docs/does-not-exist.md'")
+        self.assert_rejected("broken link (link target fingerprint %s)"
+                             % fingerprint("docs/does-not-exist.md"))
 
     def test_link_inside_code_block_is_ignored(self):
         self.append("README.md", "\n```\n[missing](docs/does-not-exist.md)\n```\n")
@@ -389,6 +392,57 @@ class FixtureCase(FixtureBase):
     def test_example_app_name_in_reusable_asset(self):
         self.append(SKILL_REF, "\nThe Task " + "Manager app uses this.\n")
         self.assert_rejected("example-app name in a reusable asset")
+
+    # diagnostics never echo link targets or frontmatter values
+    MARKER = "Conf" + "idential" + "Codename" + "Q7x9Z2"
+
+    def assert_cli_hides(self, target, fragment):
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn(fragment, result.stdout)
+        self.assertIn("link target fingerprint %s" % fingerprint(target), result.stdout)
+        self.assertNotIn(self.MARKER, output)
+        self.assertNotIn(self.MARKER[4:20], output)
+
+    def test_broken_link_target_is_not_printed(self):
+        target = "missing-" + self.MARKER + ".md"
+        self.append("docs/architecture.md", "\nSee [x](%s).\n" % target)
+        self.assert_cli_hides(target, "broken link")
+
+    def test_leaving_and_absolute_link_targets_are_not_printed(self):
+        path = self.fixture / "docs/architecture.md"
+        original = path.read_text(encoding="utf-8")
+        for target, fragment in [("../../" + self.MARKER + ".md", "leaves the repository"),
+                                 ("/" + self.MARKER + ".md", "absolute link")]:
+            with self.subTest(fragment=fragment):
+                try:
+                    self.append("docs/architecture.md", "\nSee [x](%s).\n" % target)
+                    self.assert_cli_hides(target, fragment)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_frontmatter_values_are_not_printed(self):
+        name_line = "name: android-select-architecture"
+        cases = [
+            ("skill name", SKILL, name_line, "name: " + self.MARKER),
+            ("agent skills", AGENT, "  - android-select-architecture",
+             "  - " + self.MARKER),
+            ("unparseable line", SKILL, name_line,
+             name_line + "\nnot a key " + self.MARKER),
+            ("indented line", SKILL, name_line, name_line + "\n  " + self.MARKER),
+        ]
+        for label, relative, old, new in cases:
+            with self.subTest(case=label):
+                path = self.fixture / relative
+                original = path.read_text(encoding="utf-8")
+                try:
+                    self.edit(relative, old, new)
+                    errors = self.errors()
+                    self.assertTrue(errors, "fixture precondition: no error")
+                    self.assertFalse([e for e in errors if self.MARKER in e], errors)
+                finally:
+                    path.write_text(original, encoding="utf-8")
 
     # no bundled application
     def test_bundled_gradle_project(self):
