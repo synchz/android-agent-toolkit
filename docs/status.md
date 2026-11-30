@@ -45,7 +45,7 @@ recorded in
 - Location, name and base package of the sample app repository.
 
 Decided: Apache-2.0 license, copyright synchz; public repository under the
-synchz GitHub account, default branch `beta`.
+synchz GitHub account, default branch `main`, integration branch `beta`.
 
 ## Next action
 
