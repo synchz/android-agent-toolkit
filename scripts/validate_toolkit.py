@@ -97,6 +97,7 @@ What this cannot check:
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import os
 import re
@@ -396,8 +397,19 @@ def _any_link(root, path):
 
 # Global git options for every read: never fetch a missing object from a
 # promisor remote and never substitute a replacement object. Both need
-# git 2.44 or newer; an older git fails closed (tree mode).
+# an unsupported git fails closed (tree mode). Support is probed once by
+# running git with the options, not inferred from a version number.
 GIT_READ_OPTIONS = ["--no-lazy-fetch", "--no-replace-objects"]
+
+
+@functools.lru_cache(maxsize=None)
+def _git_supports_read_options():
+    try:
+        probe = subprocess.run(["git"] + GIT_READ_OPTIONS + ["version"],
+                               capture_output=True)
+    except OSError:
+        return False
+    return probe.returncode == 0
 
 
 def _git_command(root, *args):
@@ -407,10 +419,10 @@ def _git_command(root, *args):
 def _git_files(root):
     """FileSet of index entries plus untracked-but-not-ignored files, or None
     when git cannot describe root as the top of a work tree."""
-    if shutil.which("git") is None:
+    if shutil.which("git") is None or not _git_supports_read_options():
         return None
     try:
-        top = subprocess.run(
+        top =subprocess.run(
             _git_command(root, "rev-parse", "--show-toplevel"),
             capture_output=True, text=True)
         # Remove only git's final line terminator; a directory name may
