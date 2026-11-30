@@ -13,6 +13,7 @@ import ast
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,7 +34,21 @@ SKILL_REF = ".claude/skills/android-select-architecture/references/clean-archite
 AGENT = ".claude/agents/android-architect.md"
 
 
-HAS_GIT = shutil.which("git") is not None
+def _git_supports_audit_options():
+    """True when git is installed and is 2.44 or newer, the first version
+    that accepts the validator's read options (otherwise tree mode is used)."""
+    if shutil.which("git") is None:
+        return False
+    try:
+        out = subprocess.run(["git", "--version"], capture_output=True,
+                             text=True).stdout
+    except OSError:
+        return False
+    numbers = re.match(r"git version (\d+)\.(\d+)", out)
+    return bool(numbers) and (int(numbers.group(1)), int(numbers.group(2))) >= (2, 44)
+
+
+HAS_GIT = _git_supports_audit_options()
 
 
 def fake_secrets():
@@ -219,11 +234,12 @@ class FixtureBase(unittest.TestCase):
         with scrubbed_git_environ():
             return validate_toolkit.validate(self.fixture)[0]
 
-    def run_cli(self, *extra, **kwargs):
+    def run_cli(self, *extra, env=None, **kwargs):
         script = str(SCRIPTS / "validate_toolkit.py")
         return subprocess.run(
             [sys.executable, script, "--root", str(self.fixture)] + list(extra),
-            capture_output=True, text=True, env=git_env(), **kwargs)
+            capture_output=True, text=True,
+            env=git_env() if env is None else env, **kwargs)
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.fixture)] + list(args), check=True,
@@ -244,6 +260,7 @@ class FixtureCase(FixtureBase):
     """Structural checks on skills, agents, links and layout."""
 
     # valid input
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_inherited_git_index_file_does_not_redirect_fixture(self):
         bogus = Path(self._tmp.name) / "bogus-index"
         with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(bogus),
@@ -544,7 +561,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("file set: tree", result.stdout)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_clean_checkout_passes_in_git_mode(self):
         self.git_init()
         self.assertEqual(self.file_set().mode, "git")
@@ -553,7 +570,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("file set: git", result.stdout)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_ignores_gitignored_local_settings(self):
         self.write(".claude/settings.local.json", "{}\n")
         self.assertIn(".claude/settings.local.json", self.file_set().paths)
@@ -562,7 +579,7 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn(".claude/settings.local.json", self.file_set().paths)
         self.assertEqual(self.errors(), [])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_catches_force_added_ignored_file(self):
         self.git_init()
         self.write(".claude/settings.local.json", "{}\n")
@@ -570,14 +587,14 @@ class BoundaryCase(FixtureBase):
         self.assertIn(".claude/settings.local.json", self.file_set().paths)
         self.assert_rejected(".claude/settings.local.json: private-only path")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_catches_untracked_unignored_file(self):
         self.git_init()
         self.write("planning/roadmap.md", "# Roadmap\n")
         self.assertIn("planning/roadmap.md", self.file_set().paths)
         self.assert_rejected("planning/roadmap.md: private-only path")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_checks_path_of_staged_file_deleted_on_disk(self):
         self.git_init()
         self.write(".env", "X=1\n")
@@ -653,33 +670,33 @@ class BoundaryCase(FixtureBase):
                             for e in errors),
                         "expected %r with %s, got: %r" % (expected, rule, errors))
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_scans_staged_secret_with_clean_working_copy(self):
         self.git_init()
         _, line = self.stage_secret_then_restore("docs/status.md")
         self.assert_secret_reported("docs/status.md", line)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_scans_staged_secret_deleted_on_disk(self):
         self.git_init()
         _, line = self.stage_secret_then_restore("docs/status.md")
         (self.fixture / "docs/status.md").unlink()
         self.assert_secret_reported("docs/status.md", line)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_scans_unstaged_working_copy(self):
         self.git_init()
         line = self.append_line("docs/status.md", "token " + "gh" + "p_" + "A1b2" * 9)
         self.assert_secret_reported("docs/status.md", line)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_scans_untracked_unignored_file(self):
         self.git_init()
         self.write("docs/notes.md", "token " + "gh" + "p_" + "A1b2" * 9 + "\n")
         self.assertIn("docs/notes.md", self.file_set().paths)
         self.assert_secret_reported("docs/notes.md", 1)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_staged_and_working_secret_reported_once(self):
         self.git_init()
         token = "gh" + "p_" + "A1b2" * 9
@@ -690,7 +707,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(fingerprint(token), errors[0])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_rejects_unmerged_index_entry(self):
         self.git_init()
         self.commit("base")
@@ -710,7 +727,7 @@ class BoundaryCase(FixtureBase):
         self.assertIn("docs/status.md", self.file_set().unmerged)
         self.assert_rejected("docs/status.md: unmerged index entry (index")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_mode_fails_on_unreadable_index_blob(self):
         self.git_init()
         self.git("update-index", "--add", "--info-only", "--cacheinfo",
@@ -758,7 +775,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(".claude/skills/linked: " + self.LINK_ERROR, errors[0])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_tracked_directory_replaced_by_symlink_not_read(self):
         token = "gh" + "p_" + "A1b2" * 9
         self.write("docs/swapdir/note.md", "Clean staged text.\n")
@@ -787,7 +804,7 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn(fingerprint(token), output)
         self.assertNotIn(token, output)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_index_symlink_entry_rejected(self):
         self.git_init()
         oid = subprocess.run(
@@ -798,7 +815,7 @@ class BoundaryCase(FixtureBase):
         self.assertIn("docs/link", self.file_set().links)
         self.assert_rejected("docs/link: " + self.LINK_ERROR)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_index_gitlink_entry_rejected(self):
         self.git_init()
         self.git("update-index", "--add", "--cacheinfo",
@@ -806,7 +823,7 @@ class BoundaryCase(FixtureBase):
         self.assertIn("vendor/sub", self.file_set().links)
         self.assert_rejected("vendor/sub: " + self.LINK_ERROR)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_gitlink_directory_on_disk_is_not_descended_or_read(self):
         self.git_init()
         self.git("update-index", "--add", "--cacheinfo",
@@ -827,21 +844,21 @@ class BoundaryCase(FixtureBase):
         self.assertFalse([p for p in opened if "vendor" in p], opened)
         self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_git_unavailable_falls_back_to_tree(self):
         self.git_init()
         with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
             self.assertEqual(self.file_set().mode, "tree")
             self.assertEqual(self.errors(), [])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_subdirectory_of_a_repository_uses_tree_mode(self):
         self.git_init()
         nested = self.fixture / "docs"
         with scrubbed_git_environ():
             self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_replacement_ref_does_not_hide_staged_secret(self):
         self.git_init()
         token, line = self.stage_secret_then_restore("docs/status.md")
@@ -857,7 +874,7 @@ class BoundaryCase(FixtureBase):
         self.git("replace", staged, clean)
         self.assert_secret_reported("docs/status.md", line)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_staged_blob_read_is_offline_and_unreplaced(self):
         calls = []
         real = subprocess.run
@@ -877,7 +894,7 @@ class BoundaryCase(FixtureBase):
             self.assertIn("--no-replace-objects", command, command)
             self.assertLess(command.index("--no-lazy-fetch"), command.index("-C"))
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_work_tree_path_ending_in_space_stays_in_git_mode(self):
         spaced = Path(self._tmp.name) / "spaced "
         try:
@@ -894,7 +911,7 @@ class BoundaryCase(FixtureBase):
         with scrubbed_git_environ():
             self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_unreadable_untracked_file_fails_with_redacted_diagnostic(self):
         self.git_init()
         self.write("notes.dat", "plain\n")
@@ -913,7 +930,7 @@ class BoundaryCase(FixtureBase):
         self.assertIn("(read:", matching[0])
         self.assertNotIn(self._tmp.name, matching[0])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_unreadable_untracked_file_chmod(self):
         if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
             self.skipTest("file modes are not enforced here")
@@ -928,7 +945,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("notes.dat: working copy cannot be read", result.stdout)
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_absent_working_copy_is_not_a_read_failure(self):
         self.git_init()
         (self.fixture / "docs/status.md").unlink()
@@ -978,10 +995,12 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(self.errors(), [])
 
     def assert_assignment(self, text, expect):
-        """Append text and check whether secret-assignment is reported."""
-        self.append_line("docs/architecture.md", text)
+        """Append text as a new line and check whether secret-assignment is
+        reported for that line."""
+        number = self.append_line("docs/architecture.md", text)
         errors = self.errors()
-        found = any("(secret-assignment, fingerprint " in e for e in errors)
+        found = any("line %d: " % number in e
+                    and "(secret-assignment, fingerprint " in e for e in errors)
         self.assertEqual(found, expect, "%r -> %r" % (text, errors))
 
     def test_unquoted_yaml_credential_detected(self):
@@ -1105,7 +1124,7 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(fingerprint(token), errors[0])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_same_line_duplicate_secret_reported_per_occurrence_across_copies(self):
         self.git_init()
         token = "gh" + "p_" + "A1b2" * 9
@@ -1163,7 +1182,7 @@ class BoundaryCase(FixtureBase):
                          validate_toolkit.distributable_files(self.fixture))
         self.assertEqual(self.errors(), [])
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_ignored_pycache_in_skill_dir_rejected(self):
         self.git_init()
         path = self.fixture / self.PYCACHE
@@ -1196,7 +1215,7 @@ class BoundaryCase(FixtureBase):
                 finally:
                     (self.fixture / relative).unlink()
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_staged_non_markdown_agent_file_deleted_on_disk_rejected(self):
         relative = ".claude/agents/notes.txt"
         self.git_init()
@@ -1207,7 +1226,7 @@ class BoundaryCase(FixtureBase):
         self.assert_rejected(relative + ": .claude/agents/ holds only "
                              "Markdown agent files (distributable")
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_staged_maintainer_file_in_skill_dir_deleted_on_disk_rejected(self):
         relative = ".claude/skills/android-select-architecture/CLAUDE.md"
         self.git_init()
@@ -1254,7 +1273,7 @@ class BoundaryCase(FixtureBase):
         self.assertFalse(module_is_stdlib("validate_toolkit"))
         self.assertFalse(module_is_stdlib("no_such_module_for_toolkit_audit"))
 
-    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    @unittest.skipUnless(HAS_GIT, "git 2.44 or newer is not installed")
     def test_ignored_file_in_skill_dir_rejected(self):
         self.git_init()
         relative = ".claude/skills/android-select-architecture/references/cache.pyc"
