@@ -392,6 +392,16 @@ def _any_link(root, path):
     return False
 
 
+# Global git options for every read: never fetch a missing object from a
+# promisor remote and never substitute a replacement object. Both need
+# git 2.44 or newer; an older git fails closed (tree mode).
+GIT_READ_OPTIONS = ["--no-lazy-fetch", "--no-replace-objects"]
+
+
+def _git_command(root, *args):
+    return ["git"] + GIT_READ_OPTIONS + ["-C", str(root)] + list(args)
+
+
 def _git_files(root):
     """FileSet of index entries plus untracked-but-not-ignored files, or None
     when git cannot describe root as the top of a work tree."""
@@ -399,18 +409,21 @@ def _git_files(root):
         return None
     try:
         top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            _git_command(root, "rev-parse", "--show-toplevel"),
             capture_output=True, text=True)
-        if top.returncode != 0 or not top.stdout.strip():
+        # Remove only git's final line terminator; a directory name may
+        # itself end in whitespace.
+        top_path = top.stdout[:-1] if top.stdout.endswith("\n") else top.stdout
+        if top.returncode != 0 or not top_path:
             return None
-        if Path(top.stdout.strip()).resolve() != root:
+        if Path(top_path).resolve() != root:
             return None
         staged = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--stage"],
+            _git_command(root, "ls-files", "-z", "--stage"),
             capture_output=True)
         others = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--others",
-             "--exclude-standard"],
+            _git_command(root, "ls-files", "-z", "--others",
+                         "--exclude-standard"),
             capture_output=True)
         if staged.returncode != 0 or others.returncode != 0:
             return None
@@ -445,7 +458,7 @@ def _read_blobs(root, oids):
         return found
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), "cat-file", "--batch"],
+            _git_command(root, "cat-file", "--batch"),
             input=("\n".join(oids) + "\n").encode("ascii"), capture_output=True)
     except OSError:
         return found
