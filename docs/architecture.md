@@ -37,6 +37,7 @@ scripts/
 docs/verification/
   bootstrap.md                     what was run, with results
   smoke-test-architecture.md       planning-only runtime test, not yet run
+  repository-boundaries.md         boundary audit record
 ```
 
 `.claude/skills/` and `.claude/agents/` hold the canonical assets. Everything
@@ -139,6 +140,23 @@ that breaks these.
 | No author-machine paths, no references to folders outside the repository, no example-app names in reusable assets | Portability and reuse |
 | No Gradle or Android manifest files | The toolkit does not bundle an app |
 | YAML outside the subset the validator can read (nested mappings, flow mappings, anchors) | May be valid for Claude Code; the validator cannot tell, so it stops |
+| No private-only path in the publishable file set (personal settings, `CLAUDE.local.md`, env files, keystores, keys, `planning/`, unpublished `.claude/` content) | Keeps private material out of the public repository |
+| No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential names assigned a literal) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value |
+| Files a consumer copies hold no maintainer or private file, nothing but Markdown directly in `.claude/agents/`, and nothing ignored or outside the reviewed file set | Consumers copy whole skill directories and agent files, so what is there ships |
+
+The boundary rules run on the publishable file set. In a git checkout that is
+tracked files plus untracked files that are not ignored, and the summary line
+says `file set: git`. Without git, or with `--root` on a plain directory, it
+is every file under the root except `.git` and `__pycache__`, and the line
+says `file set: tree`. Ignored files are not audited in git mode, so a file
+such as `.env` fails only once it is tracked or force-added.
+
+A secret finding can be accepted with one exact entry in the in-code
+allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a
+reason. An entry with no reason, or one that no longer matches a finding,
+fails. See [repository-boundaries.md](repository-boundaries.md) for the
+procedure and [verification/repository-boundaries.md](verification/repository-boundaries.md)
+for what was run.
 
 The frontmatter field lists and the rules above were taken from the complete
 skills and subagents pages. See [references.md](references.md).
@@ -150,7 +168,10 @@ It cannot check:
 - whether any Android project builds or runs;
 - YAML in general. It parses only simple keys, quoted or plain values, block
   scalars and lists. Nested mappings, such as a `hooks` block, are reported as
-  unsupported rather than validated.
+  unsupported rather than validated;
+- confidential prose, such as names of organisations or people;
+- secret formats the scan does not know, git history, and files outside the
+  repository.
 
 Claude Code ships its own check, `claude plugin validate <dir>`. On version
 2.1.316 it reported "Validation passed" for this repository's `.claude`
