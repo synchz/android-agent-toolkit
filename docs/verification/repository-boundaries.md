@@ -28,7 +28,8 @@ Android project was built.
 | Negative check, untracked private path | Create `planning/notes.md` (untracked), then the validator | 1 | `ERROR [toolkit] planning/notes.md: private-only path (private-path: planning directory)` |
 | Negative check, forced add | `git add -f .env`, then the validator, then unstage and remove | 1 | `ERROR [toolkit] .env: private-only path (private-path: environment file)` |
 | History scan | Manual scan of `git log -p --all` | not applicable | 0 matches (see below) |
-| Full suite | `python3 scripts/test_validate_toolkit.py` | | Full suite: PENDING |
+| Full suite, Python 3.13.5 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 66 tests, OK |
+| Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 66 tests, OK; validator exit 0 |
 
 The plan expected the plain `touch .env` check to exit 1. It exits 0 because
 git mode skips ignored files. This is the intended design: an ignored file is
