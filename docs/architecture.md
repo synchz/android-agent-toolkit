@@ -157,9 +157,10 @@ a secret that is staged but no longer on disk is still found. An unmerged
 index entry, or a staged copy that git cannot read, fails the run. Git reads
 run offline and ignore replacement objects, so a blob missing from a partial
 clone is reported instead of fetched, and a replacement ref cannot change
-what is scanned. This needs git 2.44 or newer; an older git rejects the
-options, so the validator falls back to `file set: tree` and does not scan
-staged-only content.
+what is scanned. This needs a git that supports these options
+(`--no-lazy-fetch` and `--no-replace-objects`, probed once at start); a git
+that rejects them makes the validator fall back to `file set: tree`, which
+does not scan staged-only content.
 
 A secret finding can be accepted with one exact entry in the in-code
 allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a
