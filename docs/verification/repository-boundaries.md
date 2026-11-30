@@ -1,15 +1,52 @@
 # Repository boundaries verification record
 
 Date: 1 December 2026
-Scope: the boundary audit added to `scripts/validate_toolkit.py` (F01.02):
+Scope: the boundary audit in `scripts/validate_toolkit.py` (F01.02):
 file-set selection, private path rejection, secret scan, distributable asset
 check, and the boundaries document.
 
-**Evidence level: structurally valid only.** The validator and its fixture
-tests were run. No Claude Code session discovered or invoked anything, and no
+**Evidence level: structurally valid only.** The validator and its unit tests
+were run. No Claude Code session discovered or invoked anything, and no
 Android project was built.
 
-## Environment
+## Latest full run: b838e97
+
+This is the current result. It was run after the review fixes listed below.
+
+| Item | Value |
+|---|---|
+| Date and time | 1 December 2026, 02:33 IST |
+| Operating system | Linux |
+| Tested commit | `b838e97` on `feat/epic-1-foundation` |
+| Pythons | 3.13.5 and 3.11.18 |
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Full suite, Python 3.13.5 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 93 tests, OK |
+| Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 93 tests, OK |
+| Validator, Python 3.13.5 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+| Validator, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | `file set: git`, 0 warnings |
+
+### Review fixes since 182784c
+
+Each fix added regression tests. Each of those tests failed before its fix.
+
+- The secret scan reads staged blobs from the git index, plus working copies
+  and untracked unignored files. It fails on unmerged or unreadable index
+  entries.
+- Symlinks and gitlinks are rejected and are never followed.
+- Diagnostics no longer print link destinations or frontmatter values.
+- The distributable set is only `templates/consumer-claude-guidance.md`, plus
+  skill directories (every entry, including `__pycache__`) and agent files.
+- The allowlist applies only to secret rules. It needs a non-blank string
+  reason, and each entry is used once.
+- The assignment heuristic matches credential field names, optionally prefixed
+  with `_`, `.` or `-` segments. It supports unquoted values and needs matching
+  quotes.
+
+## Earlier run at 182784c (66 tests, kept as history)
+
+This run was made before the review fixes above. It is not the current result.
 
 | Item | Value |
 |---|---|
@@ -17,9 +54,7 @@ Android project was built.
 | Python (`python3`) | 3.13.5 |
 | Git | 2.47.3 |
 | Revision | `feat/epic-1-foundation`, after `1c8fa03` |
-| Tested commit (full suite runs) | `182784c` |
-
-## Commands and results
+| Tested commit | `182784c` |
 
 | Check | Command | Exit | Result |
 |---|---|---|---|
