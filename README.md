@@ -72,8 +72,9 @@ How the skill, the agent and your Claude session relate is described in
   file with it, and do not copy this repository's `CLAUDE.md`, which is for
   toolkit maintainers.
 
-Contributors: what belongs in this public repository and what stays private
-is described in [docs/repository-boundaries.md](docs/repository-boundaries.md).
+Contributors: branching and review rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+What belongs in this public repository and what stays private is described in
+[docs/repository-boundaries.md](docs/repository-boundaries.md).
 
 ## Sample application
 
