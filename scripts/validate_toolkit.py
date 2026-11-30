@@ -82,9 +82,10 @@ Boundary audit file set: when root is the top of a git work tree, the
 publishable files are the tracked files plus untracked files that are not
 ignored ("file set: git"). Otherwise every file under root counts, as in a
 release archive ("file set: tree"). Git being missing, or root not being the
-top of a work tree, selects tree mode. In a confirmed work tree, a git that
-rejects the safe read options or an index that cannot be listed is a
-validation error, never a fall back. The summary line names the mode used. In git mode
+top of a work tree, selects tree mode. A root with a .git entry that git
+cannot inspect, a .git entry that is a link, a git that rejects the safe read
+options or an index that cannot be listed is a validation error, never a fall
+back. The summary line names the mode used. In git mode
 the secret scan reads the staged blob and the working copy of each path; an
 unmerged index entry or an unreadable staged blob is an error.
 
