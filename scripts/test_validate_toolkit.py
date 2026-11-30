@@ -9,10 +9,14 @@ deliberate defect and asserts that the validator reports it. Nothing in the
 working tree is modified. Standard library only.
 """
 
+import ast
 import hashlib
+import importlib.util
+import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,6 +56,70 @@ def fake_secrets():
 
 def fingerprint(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+NETWORK_MODULES = {"socket", "ssl", "http", "urllib.request", "ftplib", "smtplib",
+                   "poplib", "imaplib", "telnetlib", "xmlrpc", "asyncio"}
+ENVIRONMENT_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv"}
+
+
+def environment_or_network_uses(source):
+    """Return descriptions of environment reads and network imports."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        modules = []
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules = [node.module]
+            if node.module == "os":
+                found += ["from os import %s" % a.name for a in node.names
+                          if a.name in ENVIRONMENT_NAMES]
+        for module in modules:
+            if any(module == n or module.startswith(n + ".") for n in NETWORK_MODULES):
+                found.append("import %s" % module)
+        if (isinstance(node, ast.Attribute) and node.attr in ENVIRONMENT_NAMES
+                and isinstance(node.value, ast.Name) and node.value.id == "os"):
+            found.append("os.%s" % node.attr)
+    return found
+
+
+def absolute_imports(source):
+    """Top-level names of every absolute import in source."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return sorted(names)
+
+
+def module_is_stdlib(name):
+    """True when name is built in, frozen or installed with the standard
+    library rather than in site-packages. Works on Python 3.8+."""
+    if name in sys.builtin_module_names:
+        return True
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        return False
+    if spec is None:
+        return False
+    if spec.origin in ("built-in", "frozen"):
+        return True
+    origin = spec.origin
+    if not origin and spec.submodule_search_locations:
+        origin = list(spec.submodule_search_locations)[0]
+    if not origin:
+        return False
+    real = os.path.realpath(origin)
+    if "site-packages" in real or "dist-packages" in real:
+        return False
+    paths = sysconfig.get_paths()
+    homes = {os.path.realpath(paths["stdlib"]), os.path.realpath(paths["platstdlib"]),
+             os.path.realpath(os.path.join(sys.base_prefix, "DLLs"))}
+    return any(real.startswith(home + os.sep) for home in homes)
 
 
 def copy_publishable(destination):
@@ -559,6 +627,43 @@ class BoundaryCase(FixtureBase):
                                          "Markdown agent files (distributable")
                 finally:
                     (self.fixture / relative).unlink()
+
+    # independence from private configuration
+    def test_runs_without_private_config(self):
+        with tempfile.TemporaryDirectory(prefix="toolkit-home-") as home, \
+                tempfile.TemporaryDirectory(prefix="toolkit-cwd-") as cwd:
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "USERPROFILE": home}
+            if os.name == "nt":
+                env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
+            result = self.run_cli(cwd=cwd, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: tree", result.stdout)
+
+    def test_validator_reads_no_environment_and_opens_no_network(self):
+        source = (SCRIPTS / "validate_toolkit.py").read_text(encoding="utf-8")
+        self.assertEqual(environment_or_network_uses(source), [])
+
+    def test_environment_and_network_audit_detects_violations(self):
+        bad = ("import os\nimport socket\nfrom urllib.request import urlopen\n"
+               "from os import getenv\nx = os.environ['A']\ny = os.getenv('B')\n")
+        self.assertEqual(len(environment_or_network_uses(bad)), 5)
+
+    # public dependency audit
+    def test_scripts_import_only_stdlib(self):
+        siblings = {p.stem for p in SCRIPTS.glob("*.py")}
+        for script in sorted(SCRIPTS.glob("*.py")):
+            for name in absolute_imports(script.read_text(encoding="utf-8")):
+                with self.subTest(script=script.name, module=name):
+                    self.assertTrue(name == "__future__" or name in siblings
+                                    or module_is_stdlib(name),
+                                    "%s imports non-standard module %s" % (script.name, name))
+
+    def test_stdlib_audit_detects_non_stdlib_modules(self):
+        self.assertTrue(module_is_stdlib("json"))
+        self.assertTrue(module_is_stdlib("sys"))
+        self.assertTrue(module_is_stdlib("unicodedata"))
+        self.assertFalse(module_is_stdlib("validate_toolkit"))
+        self.assertFalse(module_is_stdlib("no_such_module_for_toolkit_audit"))
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_ignored_file_in_skill_dir_rejected(self):
