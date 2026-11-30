@@ -27,7 +27,10 @@ This is the current result. It was run after the review fixes listed below.
 | Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 122 tests, OK |
 | Validator, Python 3.13.5 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
 | Validator, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | `file set: git`, 0 warnings |
-| Targeted run, SHA-256 repository | gitlink and unreadable-blob tests with `GIT_DEFAULT_HASH=sha256` in the environment | not recorded | 5 tests OK |
+| Targeted run with `GIT_DEFAULT_HASH=sha256` set | `cd scripts && GIT_DEFAULT_HASH=sha256 python3 -m unittest -k gitlink -k unreadable_index_blob test_validate_toolkit` | 0 | Ran 5 tests, OK (test_git_index_gitlink_entry_rejected, test_git_mode_fails_on_unreadable_index_blob, test_gitlink_directory_on_disk_is_not_descended_or_read, test_gitlink_under_a_skill_is_not_enumerated_as_distributable, test_link_inside_a_checked_out_gitlink_is_not_walked) |
+
+The fixtures pin `--object-format=sha1`, so this run shows only that the
+fixtures are unaffected by `GIT_DEFAULT_HASH`. It is not SHA-256 coverage.
 
 ### Changes since b838e97
 
