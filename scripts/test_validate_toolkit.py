@@ -984,6 +984,27 @@ class BoundaryCase(FixtureBase):
                 finally:
                     (self.fixture / relative).unlink()
 
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_staged_non_markdown_agent_file_deleted_on_disk_rejected(self):
+        relative = ".claude/agents/notes.txt"
+        self.git_init()
+        self.write(relative, "x\n")
+        self.git("add", relative)
+        (self.fixture / relative).unlink()
+        self.assertIn(relative, self.file_set().paths)
+        self.assert_rejected(relative + ": .claude/agents/ holds only "
+                             "Markdown agent files (distributable")
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_staged_maintainer_file_in_skill_dir_deleted_on_disk_rejected(self):
+        relative = ".claude/skills/android-select-architecture/CLAUDE.md"
+        self.git_init()
+        shutil.copy2(str(self.fixture / "CLAUDE.md"), str(self.fixture / relative))
+        self.git("add", relative)
+        (self.fixture / relative).unlink()
+        self.assert_rejected(relative + ": maintainer-only or private file in a "
+                             "distributable asset (distributable")
+
     # independence from private configuration
     def test_runs_without_private_config(self):
         with tempfile.TemporaryDirectory(prefix="toolkit-home-") as home, \
