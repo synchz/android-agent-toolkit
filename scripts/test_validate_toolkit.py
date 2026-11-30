@@ -370,7 +370,8 @@ class FixtureCase(FixtureBase):
     def test_skill_unknown_field(self):
         self.edit(SKILL, "name: android-select-architecture",
                   "name: android-select-architecture\nallowed_tools: Read")
-        self.assert_rejected("unknown field 'allowed_tools'")
+        self.assert_rejected("unknown field field fingerprint %s"
+                             % fingerprint("allowed_tools"))
 
     def test_skill_unquoted_colon_in_value(self):
         self.edit(SKILL, "description: ", "description: Note: ")
@@ -534,6 +535,26 @@ class FixtureCase(FixtureBase):
                     errors = self.errors()
                     self.assertTrue(errors, "fixture precondition: no error")
                     self.assertFalse([e for e in errors if self.MARKER in e], errors)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_unknown_frontmatter_key_is_never_printed(self):
+        token = "gh" + "p_" + "A1b2" * 9  # synthetic, built from fragments
+        for label, relative, anchor in [
+                ("skill", SKILL, "name: android-select-architecture"),
+                ("agent", AGENT, "tools: ")]:
+            with self.subTest(case=label):
+                path = self.fixture / relative
+                original = path.read_text(encoding="utf-8")
+                try:
+                    self.edit(relative, anchor, token + ": x\n" + anchor)
+                    result = self.run_cli()
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertNotIn(token, output)
+                    self.assertNotIn(token[:12], output)
+                    self.assertIn("field fingerprint %s" % fingerprint(token),
+                                  result.stdout)
                 finally:
                     path.write_text(original, encoding="utf-8")
 

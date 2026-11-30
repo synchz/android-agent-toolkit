@@ -210,13 +210,11 @@ def _unquote(value):
     return value
 
 
-FIELD_LABEL_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
 def _field_label(key):
-    """A frontmatter key safe to print: the quoted key when it is a short
-    plain name, otherwise a fingerprint. Values are never printed."""
-    if FIELD_LABEL_RE.match(key):
+    """A frontmatter key safe to print: the quoted key only when it is a
+    documented skill or agent field, otherwise a fingerprint, because an
+    arbitrary key can itself be a secret. Values are never printed."""
+    if key in SKILL_FIELDS or key in AGENT_FIELDS:
         return "'%s'" % key
     return "field fingerprint %s" % fingerprint(key)
 
