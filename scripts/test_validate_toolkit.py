@@ -770,12 +770,24 @@ class BoundaryCase(FixtureBase):
         self.assert_assignment("db.pass" + "word=" + "Zq8" + "fT3" + "vLm9x", True)
         self.assert_assignment("store" + "Password = " + "Zq8" + "fT3" + "vLm9x", True)
 
+    def test_prefixed_credential_key_detected(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        for text in ["DB_PASS" + "WORD=" + value,
+                     "db.pass" + "word: " + value,
+                     "aws-sec" + "ret: " + value,
+                     "My.Db_Pass" + "word = " + '"' + value + '"']:
+            with self.subTest(text=text):
+                self.assert_assignment(text, True)
+
     def test_credential_name_inside_longer_identifier_is_ignored(self):
         value = "Zq8" + "fT3" + "vLm9x"
         self.assert_assignment("pass" + "word_hint_label = " + '"' + value + '"', False)
         self.assert_assignment("pass" + "word_hint_label: " + value, False)
         self.assert_assignment("my_api" + "_keyring = " + value, False)
-        self.assert_assignment("old" + "_pass" + "word = " + '"' + value + '"', False)
+        self.assert_assignment("pass" + "word_hint = " + value, False)
+        self.assert_assignment("sec" + "retary: " + value, False)
+        self.assert_assignment("token" + "izer: " + value, False)
+        self.assert_assignment("db_sec" + "ret_name: " + value, False)
         self.assert_assignment("show" + "Secret: " + value, False)
         self.assert_assignment("is" + "Secret" + "Visible: " + value, False)
 

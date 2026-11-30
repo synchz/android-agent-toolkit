@@ -568,7 +568,8 @@ def private_path_reason(relative):
 
 # -- boundary audit: likely secrets -------------------------------------------
 
-_CREDENTIAL_NAME = (r"(?<![A-Za-z0-9_-])(?:password|passwd|secret|api[_-]?key"
+_CREDENTIAL_NAME = (r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9]+[_.-])*"
+                    r"(?:password|passwd|secret|api[_-]?key"
                     r"|access[_-]?token|auth[_-]?token|client[_-]?secret"
                     r"|private[_-]?key|storePassword|keyPassword)"
                     r"(?![A-Za-z0-9_-])")
@@ -595,8 +596,9 @@ SECRET_PATTERNS = [
      re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("secret-google-api-key", "Google API key",
      re.compile(r"AIza[0-9A-Za-z_-]{35}")),
-    # A complete credential field name (not part of a longer identifier),
-    # then '=' or ':' and a quoted literal with matching quotes or an
+    # A credential field name as the last segment of the key, with optional
+    # prefix segments joined by '_', '.' or '-' (DB_PASSWORD, db.password,
+    # aws-secret) and not followed by more identifier characters, then '=' or ':' and a quoted literal with matching quotes or an
     # unquoted literal, or a space and a quoted literal. Literals are 8+
     # characters with no whitespace. Placeholders pass: '<...>', '${...}',
     # '{...}', '%...', empty values and obvious example words.
