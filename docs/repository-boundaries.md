@@ -83,8 +83,10 @@ python scripts/test_validate_toolkit.py
 
 Use `py` in place of `python` on Windows if that is how Python is installed.
 No private repository, account, token, environment variable or network
-access is needed, and no third-party package is installed. Git is optional for
-the structural checks above; they also work on an unpacked archive.
+access is needed, and no third-party package is installed. Validating a git
+checkout needs git 2.45 or newer, because the validator passes
+`--no-lazy-fetch` to its git reads. An exported archive or plain directory
+needs no git; the structural checks also work on an unpacked archive.
 
 Runtime checks in a Claude Code session are described in
 [verification/smoke-test-architecture.md](verification/smoke-test-architecture.md)
