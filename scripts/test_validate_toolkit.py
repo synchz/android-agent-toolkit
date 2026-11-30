@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -27,13 +28,30 @@ SKILL_REF = ".claude/skills/android-select-architecture/references/clean-archite
 AGENT = ".claude/agents/android-architect.md"
 
 
-class FixtureCase(unittest.TestCase):
+HAS_GIT = shutil.which("git") is not None
+
+
+def copy_publishable(destination):
+    """Copy the files that could be published, so a maintainer's ignored
+    local files never leak into a fixture."""
+    helper = getattr(validate_toolkit, "publishable_files", None)
+    if helper is None:
+        shutil.copytree(ROOT, destination,
+                        ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        return
+    for relative in helper(ROOT).paths:
+        source = ROOT / relative
+        if source.is_file():
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(target))
+
+
+class FixtureBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="toolkit-fixture-")
         self.fixture = Path(self._tmp.name) / "toolkit"
-        shutil.copytree(
-            ROOT, self.fixture,
-            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        copy_publishable(self.fixture)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -49,14 +67,37 @@ class FixtureCase(unittest.TestCase):
         path = self.fixture / relative
         path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
 
+    def write(self, relative, text):
+        path = self.fixture / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
     def errors(self):
         return validate_toolkit.validate(self.fixture)[0]
+
+    def run_cli(self, *extra, **kwargs):
+        script = str(SCRIPTS / "validate_toolkit.py")
+        return subprocess.run(
+            [sys.executable, script, "--root", str(self.fixture)] + list(extra),
+            capture_output=True, text=True, **kwargs)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.fixture)] + list(args), check=True,
+                       capture_output=True, text=True)
+
+    def git_init(self):
+        self.git("init", "-q")
+        self.git("add", "-A")
 
     def assert_rejected(self, fragment):
         errors = self.errors()
         self.assertTrue(
             any(fragment in e for e in errors),
             "expected an error containing %r, got: %r" % (fragment, errors))
+
+
+class FixtureCase(FixtureBase):
+    """Structural checks on skills, agents, links and layout."""
 
     # valid input
     def test_unmodified_copy_passes(self):
@@ -240,6 +281,63 @@ class FixtureCase(unittest.TestCase):
         (app / "settings.gradle.kts").write_text("rootProject.name = \"x\"\n",
                                                  encoding="utf-8")
         self.assert_rejected("must not bundle an application")
+
+
+class BoundaryCase(FixtureBase):
+    """Public and private repository boundary audit."""
+
+    def file_set(self):
+        return validate_toolkit.publishable_files(self.fixture)
+
+    # file set
+    def test_clean_checkout_passes_in_tree_mode(self):
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertEqual(self.errors(), [])
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: tree", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_clean_checkout_passes_in_git_mode(self):
+        self.git_init()
+        self.assertEqual(self.file_set().mode, "git")
+        self.assertEqual(self.errors(), [])
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: git", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_ignores_gitignored_local_settings(self):
+        self.write(".claude/settings.local.json", "{}\n")
+        self.assertIn(".claude/settings.local.json", self.file_set().paths)
+        self.git_init()
+        self.assertNotIn(".claude/settings.local.json", self.file_set().paths)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_catches_force_added_ignored_file(self):
+        self.git_init()
+        self.write(".claude/settings.local.json", "{}\n")
+        self.git("add", "-f", ".claude/settings.local.json")
+        self.assertIn(".claude/settings.local.json", self.file_set().paths)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_catches_untracked_unignored_file(self):
+        self.git_init()
+        self.write("planning/roadmap.md", "# Roadmap\n")
+        self.assertIn("planning/roadmap.md", self.file_set().paths)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_unavailable_falls_back_to_tree(self):
+        self.git_init()
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
+            self.assertEqual(self.file_set().mode, "tree")
+            self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_subdirectory_of_a_repository_uses_tree_mode(self):
+        self.git_init()
+        nested = self.fixture / "docs"
+        self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
 
 
 if __name__ == "__main__":
