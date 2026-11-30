@@ -163,6 +163,24 @@ class FixtureBase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def symlink(self, relative, target):
+        """Create a symbolic link at relative pointing at target, or skip the
+        test where the platform or account cannot create one."""
+        path = self.fixture / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(str(target), str(path),
+                       target_is_directory=Path(target).is_dir())
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("cannot create symbolic links here: %s"
+                          % exc.__class__.__name__)
+
+    def outside(self, relative):
+        """A path in the temporary directory but outside the fixture."""
+        path = Path(self._tmp.name) / "outside" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
     def errors(self):
         return validate_toolkit.validate(self.fixture)[0]
 
@@ -567,6 +585,65 @@ class BoundaryCase(FixtureBase):
         self.git("update-index", "--add", "--info-only", "--cacheinfo",
                  "100644,%s,docs/ghost.md" % ("1" * 40))
         self.assert_rejected("docs/ghost.md: staged copy cannot be read (index")
+
+    # symbolic links and submodules
+    LINK_ERROR = "symbolic link or submodule (link: not followed"
+
+    def test_external_file_symlink_rejected_and_not_read(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        target = self.outside("leak.md")
+        target.write_text("token " + token + "\n", encoding="utf-8")
+        self.symlink("docs/leak.md", target)
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn("ERROR [toolkit] docs/leak.md: " + self.LINK_ERROR, result.stdout)
+        self.assertNotIn(fingerprint(token), output)
+        self.assertNotIn(token, output)
+        self.assertNotIn(self._tmp.name, output)
+        self.assertNotIn(str(Path(self._tmp.name).resolve()), output)
+
+    def test_directory_symlink_rejected_and_not_descended(self):
+        target = self.outside("ext/inner.md").parent
+        (target / "inner.md").write_text("[x](does-not-exist.md)\n", encoding="utf-8")
+        self.symlink("docs/ext", target)
+        errors = self.errors()
+        self.assertEqual([e for e in errors if "docs/ext" in e],
+                         ["[toolkit] docs/ext: " + self.LINK_ERROR
+                          + "; use a regular file or directory)"], errors)
+        self.assertFalse([e for e in errors if "docs/ext/" in e], errors)
+
+    def test_dangling_symlink_rejected(self):
+        self.symlink("docs/missing.md", self.outside("no-such-file.md"))
+        self.assert_rejected("docs/missing.md: " + self.LINK_ERROR)
+
+    def test_symlinked_skill_directory_rejected(self):
+        target = self.outside("linked/SKILL.md").parent
+        (target / "SKILL.md").write_text(
+            "---\nname: linked\ndescription: A linked skill.\n---\n\nBody.\n",
+            encoding="utf-8")
+        self.symlink(".claude/skills/linked", target)
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".claude/skills/linked: " + self.LINK_ERROR, errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_index_symlink_entry_rejected(self):
+        self.git_init()
+        oid = subprocess.run(
+            ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
+            input="status.md", capture_output=True, text=True, check=True).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", "120000,%s,docs/link" % oid)
+        self.assertIn("docs/link", self.file_set().links)
+        self.assert_rejected("docs/link: " + self.LINK_ERROR)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_index_gitlink_entry_rejected(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.assertIn("vendor/sub", self.file_set().links)
+        self.assert_rejected("vendor/sub: " + self.LINK_ERROR)
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_unavailable_falls_back_to_tree(self):

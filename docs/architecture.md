@@ -139,6 +139,7 @@ that breaks these.
 | Relative links resolve, stay in the repository and, for skill files, stay in the skill directory | A skill is installed by copying its directory alone |
 | No author-machine paths, no references to folders outside the repository, no example-app names in reusable assets | Portability and reuse |
 | No Gradle or Android manifest files | The toolkit does not bundle an app |
+| No symbolic links or submodules; the validator never follows them | A link can point outside the repository, so what it reads, and what a consumer copies, would not be what was reviewed. The link target is never printed |
 | YAML outside the subset the validator can read (nested mappings, flow mappings, anchors) | May be valid for Claude Code; the validator cannot tell, so it stops |
 | No private-only path in the publishable file set (personal settings, `CLAUDE.local.md`, env files, keystores, keys, `planning/`, unpublished `.claude/` content) | Keeps private material out of the public repository |
 | No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential names assigned a literal) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value |
