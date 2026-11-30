@@ -46,6 +46,8 @@ Toolkit conventions checked (stricter than Claude Code):
       documentation does not say what Claude Code does when it is missing)
     - every supporting file in a skill directory is linked from SKILL.md
     - links, portability and no-bundled-app rules listed below
+    - no symbolic link or submodule anywhere under root or in the index;
+      links are reported and never followed or read
     - boundary audit (see docs/repository-boundaries.md):
       private-path   no private-only file in the publishable set (personal
                      settings, CLAUDE.local.md, env files, keystores, keys,
@@ -323,22 +325,54 @@ def _inside(path, parent):
 
 # mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
 # In git mode, index maps each stage-0 index path to (mode, oid) and unmerged
-# lists paths that have a conflict stage. Both are empty in tree mode.
-FileSet = namedtuple("FileSet", "mode paths index unmerged", defaults=(None, ()))
+# lists paths that have a conflict stage. links lists index entries that are
+# symbolic links or submodules. All three are empty in tree mode.
+FileSet = namedtuple("FileSet", "mode paths index unmerged links",
+                     defaults=(None, (), ()))
 
 WALK_EXCLUDED = {".git", "__pycache__"}
 REGULAR_FILE_MODES = {"100644", "100755"}
+LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
+
+
+def _lexical_walk(base, exclude=()):
+    """Return (files, links): sorted POSIX paths relative to base. Every name
+    is tested for being a symbolic link before anything else; links are
+    listed, never resolved or descended, so dangling links and links to
+    directories are both caught. Names in exclude are skipped."""
+    base = str(base)
+    files, links = [], []
+    for current, dirnames, filenames in os.walk(base, followlinks=False):
+        relative = os.path.relpath(current, base)
+        prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
+        kept = []
+        for name in dirnames:
+            if os.path.islink(os.path.join(current, name)):
+                links.append(prefix + name)
+            elif name not in exclude:
+                kept.append(name)
+        dirnames[:] = sorted(kept)
+        for name in filenames:
+            if os.path.islink(os.path.join(current, name)):
+                links.append(prefix + name)
+            elif name not in exclude:
+                files.append(prefix + name)
+    return sorted(files), sorted(links)
 
 
 def _walk_files(root):
-    root = Path(root)
-    found = []
-    for path in root.rglob("*"):
-        parts = path.relative_to(root).parts
-        if WALK_EXCLUDED.intersection(parts) or not path.is_file():
-            continue
-        found.append(path.relative_to(root).as_posix())
-    return sorted(found)
+    return _lexical_walk(root, WALK_EXCLUDED)[0]
+
+
+def _any_link(root, path):
+    """True when path, or any directory between root and path, is a
+    symbolic link."""
+    root, path = Path(root), Path(path)
+    for part in path.relative_to(root).parts:
+        root = root / part
+        if root.is_symlink():
+            return True
+    return False
 
 
 def _git_files(root):
@@ -365,7 +399,7 @@ def _git_files(root):
             return None
     except OSError:
         return None
-    index, unmerged = {}, set()
+    index, unmerged, links = {}, set(), set()
     for record in staged.stdout.decode("utf-8", "surrogateescape").split("\0"):
         if not record:
             continue
@@ -374,6 +408,8 @@ def _git_files(root):
         if len(fields) != 3 or not name:
             return None
         mode, oid, stage = fields
+        if mode in LINK_MODES:
+            links.add(name)
         if stage == "0":
             index[name] = (mode, oid)
         else:
@@ -381,7 +417,7 @@ def _git_files(root):
     untracked = {name for name in
                  others.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
     paths = sorted(set(index) | unmerged | untracked)
-    return FileSet("git", paths, index, tuple(sorted(unmerged)))
+    return FileSet("git", paths, index, tuple(sorted(unmerged)), tuple(sorted(links)))
 
 
 def _read_blobs(root, oids):
@@ -430,7 +466,7 @@ def publishable_files(root):
     git_set = _git_files(root)
     if git_set is not None:
         return git_set
-    return FileSet("tree", _walk_files(root), {}, ())
+    return FileSet("tree", _walk_files(root), {}, (), ())
 
 
 def distributable_files(root):
@@ -441,12 +477,13 @@ def distributable_files(root):
     root = Path(root).resolve()
     found = []
     skills = root / ".claude" / "skills"
-    if skills.is_dir():
-        for skill_dir in sorted(p for p in skills.iterdir() if p.is_dir()):
+    if skills.is_dir() and not _any_link(root, skills):
+        for skill_dir in sorted(p for p in skills.iterdir()
+                                if p.is_dir() and not p.is_symlink()):
             found += [skill_dir.relative_to(root).as_posix() + "/" + name
                       for name in _walk_files(skill_dir)]
     for base in (root / ".claude" / "agents", root / "templates"):
-        if base.is_dir():
+        if base.is_dir() and not _any_link(root, base):
             found += [base.relative_to(root).as_posix() + "/" + name
                       for name in _walk_files(base)]
     return sorted(found)
@@ -551,12 +588,21 @@ class Validator:
         self.file_set = None
         self.allowlist = BOUNDARY_ALLOWLIST if allowlist is None else allowlist
         self.allowlist_used = set()
+        self.links = []
 
     def rel(self, path):
+        """Lexical POSIX path relative to the root; never resolves links."""
         try:
-            return Path(path).resolve().relative_to(self.root).as_posix()
+            relative = os.path.relpath(os.path.normpath(str(path)), str(self.root))
         except ValueError:
             return str(path)
+        return relative.replace(os.sep, "/")
+
+    def linked(self, path):
+        """True when path is, or lies beneath, a reported link."""
+        relative = self.rel(path)
+        return any(relative == link or relative.startswith(link + "/")
+                   for link in self.links)
 
     def error(self, path, message, source=TOOLKIT):
         self.errors.append("[%s] %s: %s" % (source, self.rel(path), message))
@@ -572,13 +618,22 @@ class Validator:
             return None
 
     def walk(self):
-        for path in sorted(self.root.rglob("*")):
-            parts = path.relative_to(self.root).parts
-            if ".git" in parts or "__pycache__" in parts:
-                continue
-            yield path
+        """Regular files under the root, without following links."""
+        for relative in _walk_files(self.root):
+            yield self.root / relative
 
     # -- individual checks -------------------------------------------------
+
+    def check_links(self):
+        """Symbolic links and submodules are reported and never followed, so
+        nothing outside the repository is read or published through them."""
+        found = set(self.file_set.links)
+        found.update(_lexical_walk(self.root, {".git"})[1])
+        self.links = sorted(found)
+        for relative in self.links:
+            self.error(self.root / relative,
+                       "symbolic link or submodule (link: not followed; use a "
+                       "regular file or directory)")
 
     def check_required_files(self):
         for name in REQUIRED_FILES:
@@ -604,10 +659,13 @@ class Validator:
     def check_skills(self):
         skills_dir = self.root / ".claude" / "skills"
         names = set()
-        if not skills_dir.is_dir():
+        if not skills_dir.is_dir() or self.linked(skills_dir):
             return names
-        for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+        for skill_dir in sorted(p for p in skills_dir.iterdir()
+                                if p.is_dir() and not self.linked(p)):
             skill_file = skill_dir / "SKILL.md"
+            if self.linked(skill_file):
+                continue
             if not skill_file.is_file():
                 self.error(skill_dir, "skill directory has no SKILL.md")
                 continue
@@ -656,17 +714,21 @@ class Validator:
         for _, target in self.iter_links(text):
             target = url_unquote(target.split("#", 1)[0])
             if target and not SCHEME_RE.match(target):
-                linked.add((skill_file.parent / target).resolve())
-        for path in sorted(skill_dir.rglob("*")):
-            if path.is_file() and path != skill_file and path.resolve() not in linked:
+                linked.add(os.path.normpath(str(skill_file.parent / target)))
+        for relative in _lexical_walk(skill_dir)[0]:
+            path = skill_dir / relative
+            if path != skill_file and os.path.normpath(str(path)) not in linked:
                 self.error(path, "supporting file is not linked from SKILL.md")
 
     def check_agents(self, skill_names):
         agents_dir = self.root / ".claude" / "agents"
-        if not agents_dir.is_dir():
+        if not agents_dir.is_dir() or self.linked(agents_dir):
             return
         seen = {}
-        for agent_file in sorted(agents_dir.rglob("*.md")):
+        for relative in _lexical_walk(agents_dir)[0]:
+            if not relative.endswith(".md"):
+                continue
+            agent_file = agents_dir / relative
             loaded = self.load_frontmatter(agent_file, AGENT_FIELDS)
             if loaded is None:
                 continue
@@ -709,18 +771,17 @@ class Validator:
                 yield number, match.group(1).strip("<>").strip()
 
     def check_markdown(self):
-        skills_dir = (self.root / ".claude" / "skills").resolve()
-        claude_dir = (self.root / ".claude").resolve()
+        skills_dir = self.root / ".claude" / "skills"
+        claude_dir = self.root / ".claude"
         for path in self.walk():
-            if not path.is_file() or path.suffix.lower() != ".md":
+            if path.suffix.lower() != ".md":
                 continue
             text = self.read(path)
             if text is None:
                 continue
-            resolved = path.resolve()
 
             patterns = list(PORTABILITY_PATTERNS)
-            if _inside(resolved, claude_dir):
+            if _inside(path, claude_dir):
                 patterns += REUSABLE_PATTERNS
             for number, line in enumerate(text.splitlines(), start=1):
                 for pattern, message in patterns:
@@ -728,8 +789,8 @@ class Validator:
                         self.error(path, "line %d: %s" % (number, message))
 
             boundary = None
-            if _inside(resolved, skills_dir):
-                relative = resolved.relative_to(skills_dir)
+            if _inside(path, skills_dir):
+                relative = path.relative_to(skills_dir)
                 if len(relative.parts) > 1:
                     boundary = skills_dir / relative.parts[0]
 
@@ -742,7 +803,9 @@ class Validator:
                 file_part = url_unquote(target.split("#", 1)[0])
                 if not file_part:
                     continue
-                destination = (path.parent / file_part).resolve()
+                # Judged by where the link lexically points; symbolic links
+                # on the way are not followed.
+                destination = Path(os.path.normpath(str(path.parent / file_part)))
                 if not _inside(destination, self.root):
                     self.error(path, "line %d: link '%s' leaves the repository"
                                % (number, target))
@@ -881,6 +944,7 @@ class Validator:
 
     def run(self):
         self.file_set = publishable_files(self.root)
+        self.check_links()
         self.check_required_files()
         skill_names = self.check_skills()
         self.check_agents(skill_names)
