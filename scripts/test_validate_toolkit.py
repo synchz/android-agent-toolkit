@@ -1198,6 +1198,15 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(self.file_set().mode, "tree")
         self.assert_rejected(self.PYCACHE + self.NOT_PUBLISHABLE)
 
+    def test_tree_mode_audits_cache_directories(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.write("docs/__pycache__/.env", "X=1\n")
+        self.write("docs/__pycache__/notes.txt", "token " + token + "\n")
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertIn("docs/__pycache__/.env", self.file_set().paths)
+        self.assert_rejected("docs/__pycache__/.env: private-only path (private-path")
+        self.assert_rejected("docs/__pycache__/notes.txt: line 1: likely ")
+
     def test_maintainer_file_in_skill_dir_rejected(self):
         shutil.copy2(str(self.fixture / "CLAUDE.md"),
                      str(self.fixture / ".claude/skills/android-select-architecture/CLAUDE.md"))
