@@ -548,13 +548,16 @@ def _git_files(root):
     if staged.returncode != 0 or others.returncode != 0:
         return _git_failure("git failed to list the index")
     index, unmerged, links = {}, set(), set()
-    for record in staged.stdout.decode("utf-8", "surrogateescape").split("\0"):
+    # Records stay bytes until the pathname is decoded with the filesystem
+    # decoder, so the string opens the file git named on any host encoding.
+    for record in staged.stdout.split(b"\0"):
         if not record:
             continue
-        meta, _, name = record.partition("\t")
-        fields = meta.split(" ")
-        if len(fields) != 3 or not name:
+        meta, _, raw_name = record.partition(b"\t")
+        fields = meta.decode("ascii", "replace").split(" ")
+        if len(fields) != 3 or not raw_name:
             return _git_failure("git returned an index entry that cannot be parsed")
+        name = os.fsdecode(raw_name)
         mode, oid, stage = fields
         if mode in LINK_MODES:
             links.add(name)
@@ -562,8 +565,7 @@ def _git_files(root):
             index[name] = (mode, oid)
         else:
             unmerged.add(name)
-    untracked = {name for name in
-                 others.stdout.decode("utf-8", "surrogateescape").split("\0") if name}
+    untracked = {os.fsdecode(name) for name in others.stdout.split(b"\0") if name}
     paths = sorted(set(index) | unmerged | untracked)
     return FileSet("git", paths, index, tuple(sorted(unmerged)), tuple(sorted(links)))
 

@@ -1362,6 +1362,34 @@ class BoundaryCase(FixtureBase):
         self.assertTrue(file_set.failure)
         self.assertEqual(blobs, {"a" * 40: None})
 
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_listing_paths_use_the_filesystem_decoder(self):
+        """Pathname bytes from git go through os.fsdecode, so a host whose
+        filesystem encoding is not UTF-8 opens the file git named."""
+        self.git_init()
+        oid = "a" * 40
+        listings = {
+            "--stage": b"100644 " + oid.encode() + b" 0\tcaf\xc3\xa9.md\0",
+            "--others": b"n\xc3\xa9w.md\0",
+        }
+        real = subprocess.run
+
+        def listing(command, *args, **kwargs):
+            for flag, output in listings.items():
+                if "ls-files" in command and flag in command:
+                    return subprocess.CompletedProcess(command, 0, output, b"")
+            return real(command, *args, **kwargs)
+
+        def latin1(raw):
+            return raw.decode("latin-1") if isinstance(raw, bytes) else raw
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", listing):
+            with mock.patch.object(validate_toolkit.os, "fsdecode", latin1):
+                with scrubbed_git_environ():
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(file_set.paths, ["cafÃ©.md", "nÃ©w.md"])
+        self.assertIn("cafÃ©.md", file_set.index)
+
     def test_plain_directory_without_git_still_uses_tree_mode(self):
         self.assertFalse((self.fixture / ".git").exists())
         self.assertEqual(self.file_set().mode, "tree")
