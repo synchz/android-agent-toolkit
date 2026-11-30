@@ -755,6 +755,50 @@ class BoundaryCase(FixtureBase):
                     "Keep the password and the token out of the repository.\n")
         self.assertEqual(self.errors(), [])
 
+    def assert_assignment(self, text, expect):
+        """Append text and check whether secret-assignment is reported."""
+        self.append_line("docs/architecture.md", text)
+        errors = self.errors()
+        found = any("(secret-assignment, fingerprint " in e for e in errors)
+        self.assertEqual(found, expect, "%r -> %r" % (text, errors))
+
+    def test_unquoted_yaml_credential_detected(self):
+        self.assert_assignment("api" + "_key: " + "Zq8" + "fT3" + "vLm9x", True)
+        self.assert_assignment("client" + "_secret: " + "Zq8" + "fT3" + "vLm9x", True)
+
+    def test_unquoted_properties_credential_detected(self):
+        self.assert_assignment("db.pass" + "word=" + "Zq8" + "fT3" + "vLm9x", True)
+        self.assert_assignment("store" + "Password = " + "Zq8" + "fT3" + "vLm9x", True)
+
+    def test_credential_name_inside_longer_identifier_is_ignored(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        self.assert_assignment("pass" + "word_hint_label = " + '"' + value + '"', False)
+        self.assert_assignment("pass" + "word_hint_label: " + value, False)
+        self.assert_assignment("my_api" + "_keyring = " + value, False)
+        self.assert_assignment("old" + "_pass" + "word = " + '"' + value + '"', False)
+        self.assert_assignment("show" + "Secret: " + value, False)
+        self.assert_assignment("is" + "Secret" + "Visible: " + value, False)
+
+    def test_assignment_requires_matching_quotes(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        self.assert_assignment("pass" + "word = " + '"' + value + "'", False)
+        self.assert_assignment("pass" + "word = " + "'" + value + '"', False)
+        self.assert_assignment("pass" + "word = " + "'" + value + "'", True)
+
+    def test_unquoted_placeholders_are_not_secrets(self):
+        for text in ["pass" + "word: <your-password>",
+                     "api" + "_key=${API_KEY}",
+                     "client" + "_secret: %CLIENT_SECRET%",
+                     "pass" + "word=",
+                     "pass" + "word: ",
+                     "pass" + "word: your-password-here",
+                     "api" + "_key: example-value-123",
+                     "pass" + "word = changeme123",
+                     "pass" + "word = System.getenv(" + '"X")',
+                     "pass" + "word: short"]:
+            with self.subTest(text=text):
+                self.assert_assignment(text, False)
+
     def test_non_utf8_file_is_warned_not_failed(self):
         (self.fixture / "docs" / "diagram.bin").write_bytes(b"\xff\xfe\x00\x81binary")
         errors, warnings = validate_toolkit.validate(self.fixture)

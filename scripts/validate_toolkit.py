@@ -568,6 +568,18 @@ def private_path_reason(relative):
 
 # -- boundary audit: likely secrets -------------------------------------------
 
+_CREDENTIAL_NAME = (r"(?<![A-Za-z0-9_-])(?:password|passwd|secret|api[_-]?key"
+                    r"|access[_-]?token|auth[_-]?token|client[_-]?secret"
+                    r"|private[_-]?key|storePassword|keyPassword)"
+                    r"(?![A-Za-z0-9_-])")
+_QUOTE_OPT = "[" + chr(34) + chr(39) + "]?"
+_QUOTE_CLASS = chr(34) + chr(39)
+_PLACEHOLDER = (r"(?![<${%]|(?:your|example|changeme|change-me|placeholder|dummy"
+                r"|sample|redacted|xxxx)|\*{4})")
+_QUOTED = ("(?P<QN>[" + _QUOTE_CLASS + "])" + _PLACEHOLDER
+           + r"[^" + _QUOTE_CLASS + r"\s]{8,}(?P=QN)")
+_UNQUOTED = (_PLACEHOLDER + r"[^\s" + _QUOTE_CLASS + r"#,;()]{8,}(?=$|[\s,;#])")
+
 # The private key header is assembled so that this file does not match it.
 _DASHES = "-" * 5
 # (rule id, description, pattern). Matched text is never printed; findings
@@ -583,14 +595,15 @@ SECRET_PATTERNS = [
      re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("secret-google-api-key", "Google API key",
      re.compile(r"AIza[0-9A-Za-z_-]{35}")),
-    # A credential-like name, then '=', ':' or a space, then a quoted literal
-    # of 8+ characters with no whitespace. Literals starting with '<', '$',
-    # '{' or '%' are placeholders and pass.
+    # A complete credential field name (not part of a longer identifier),
+    # then '=' or ':' and a quoted literal with matching quotes or an
+    # unquoted literal, or a space and a quoted literal. Literals are 8+
+    # characters with no whitespace. Placeholders pass: '<...>', '${...}',
+    # '{...}', '%...', empty values and obvious example words.
     ("secret-assignment", "credential assigned a literal value",
-     re.compile(r"(?:password|passwd|secret|api[_-]?key|access[_-]?token"
-                r"|auth[_-]?token|client[_-]?secret|private[_-]?key"
-                r"|storePassword|keyPassword)"
-                r"[\"']?\s*(?:[=:]|\s)\s*[\"'](?![<${%])[^\"'\s]{8,}[\"']",
+     re.compile(_CREDENTIAL_NAME + _QUOTE_OPT + r"(?:\s*[=:]\s*(?:"
+                + _QUOTED.replace("QN", "q1") + "|" + _UNQUOTED + r")|\s+"
+                + _QUOTED.replace("QN", "q2") + ")",
                 re.IGNORECASE)),
 ]
 FINGERPRINT_LENGTH = 12
