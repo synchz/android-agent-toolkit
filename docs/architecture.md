@@ -157,8 +157,9 @@ index entry, or a staged copy that git cannot read, fails the run.
 
 A secret finding can be accepted with one exact entry in the in-code
 allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a
-reason. An entry with no reason, or one that no longer matches a finding,
-fails. See [repository-boundaries.md](repository-boundaries.md) for the
+nonblank string reason. Only secret-* rules can be allowlisted, and an entry
+suppresses one match. An entry with no valid reason, for another rule, or that
+no longer matches a finding, fails. See [repository-boundaries.md](repository-boundaries.md) for the
 procedure and [verification/repository-boundaries.md](verification/repository-boundaries.md)
 for what was run.
 

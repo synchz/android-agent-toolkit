@@ -64,8 +64,9 @@ Toolkit conventions checked (stricter than Claude Code):
                      maintainer-only or private file name, agents are
                      top-level .md files only, and every such file is in
                      the publishable set
-      allowlist      every BOUNDARY_ALLOWLIST entry has a reason and
-                     suppresses exactly one current finding
+      allowlist      every BOUNDARY_ALLOWLIST entry is for a secret-* rule,
+                     has a nonblank string reason and suppresses exactly
+                     one current finding
 
 What this checks:
     - required toolkit files exist
@@ -596,10 +597,16 @@ FINGERPRINT_LENGTH = 12
 
 # (path, rule, fingerprint) -> reason. Fingerprint is the first 12 hex chars
 # of sha256(matched text), printed in the finding. Path rules use fingerprint
-# "". An entry suppresses exactly one finding: same file, same rule, same
-# matched text. An entry that suppresses nothing, or has no reason, is an
-# error. Never allowlist a real secret: treat it as compromised and rotate it.
+# "". Only secret-* rules can be allowlisted. An entry suppresses exactly one
+# finding: same file, same rule, same matched text; a second identical match is
+# reported. An entry that suppresses nothing, covers another rule, or lacks a
+# nonblank string reason is an error. Never allowlist a real secret: treat it as compromised and rotate it.
 BOUNDARY_ALLOWLIST = {}
+
+
+def valid_reason(reason):
+    """An allowlist reason is a nonblank string; nothing else counts."""
+    return isinstance(reason, str) and bool(reason.strip())
 
 
 def fingerprint(text):
@@ -863,8 +870,8 @@ class Validator:
     def boundary_error(self, relative, rule, message, matched=None):
         """Report a boundary finding unless the allowlist covers it."""
         key = (relative, rule, fingerprint(matched) if matched else "")
-        reason = self.allowlist.get(key)
-        if reason is not None and str(reason).strip():
+        if (rule.startswith("secret-") and key not in self.allowlist_used
+                and valid_reason(self.allowlist.get(key))):
             self.allowlist_used.add(key)
             return
         self.error(self.root / relative, message)
@@ -967,7 +974,10 @@ class Validator:
         for key in sorted(self.allowlist):
             relative, rule, print_ = key
             label = rule + (" " + print_ if print_ else "")
-            if not str(self.allowlist[key]).strip():
+            if not rule.startswith("secret-"):
+                self.error(self.root / relative,
+                           "allowlist only covers secret-* rules (%s)" % label)
+            elif not valid_reason(self.allowlist[key]):
                 self.error(self.root / relative,
                            "allowlist entry has no reason (%s)" % label)
             elif key not in self.allowlist_used:
