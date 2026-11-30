@@ -159,8 +159,10 @@ run offline and ignore replacement objects, so a blob missing from a partial
 clone is reported instead of fetched, and a replacement ref cannot change
 what is scanned. This needs a git that supports these options
 (`--no-lazy-fetch` and `--no-replace-objects`, probed once at start); a git
-that rejects them makes the validator fall back to `file set: tree`, which
-does not scan staged-only content.
+that rejects them, or an index that cannot be listed, is a validation error
+in a confirmed git work tree; the validator never falls back to tree mode
+there. Tree mode is used only when git is missing or the audit root is not
+the top of a work tree (a standalone directory or an archive).
 
 A secret finding can be accepted with one exact entry in the in-code
 allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a
