@@ -939,7 +939,13 @@ class Validator:
                 return None
             with open(path, "rb") as handle:
                 return handle.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # absent working copy: a staged-only file is fine
         except OSError:
+            # Redacted: the rule and path only, never the exception text.
+            self.error(self.root / relative,
+                       "working copy cannot be read (read: the file was not "
+                       "scanned)")
             return None
 
     def check_secrets(self):

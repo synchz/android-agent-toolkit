@@ -790,6 +790,46 @@ class BoundaryCase(FixtureBase):
                        capture_output=True)
         self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
 
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_unreadable_untracked_file_fails_with_redacted_diagnostic(self):
+        self.git_init()
+        self.write("notes.dat", "plain\n")
+        real_open = open
+
+        def refuse(path, *args, **kwargs):
+            if str(path).endswith("notes.dat"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit, "open", refuse, create=True):
+            errors = self.errors()
+        matching = [e for e in errors if e.startswith("[toolkit] notes.dat: ")]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertIn("working copy cannot be read", matching[0])
+        self.assertIn("(read:", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_unreadable_untracked_file_chmod(self):
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("file modes are not enforced here")
+        self.git_init()
+        self.write("notes.dat", "plain\n")
+        path = self.fixture / "notes.dat"
+        path.chmod(0)
+        try:
+            result = self.run_cli()
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("notes.dat: working copy cannot be read", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_absent_working_copy_is_not_a_read_failure(self):
+        self.git_init()
+        (self.fixture / "docs/status.md").unlink()
+        self.assertFalse([e for e in self.errors() if "cannot be read" in e])
+
     # secret scanner
     def append_line(self, relative, text):
         """Append text as a new last line and return its line number."""
