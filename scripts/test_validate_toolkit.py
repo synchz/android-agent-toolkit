@@ -982,6 +982,45 @@ class BoundaryCase(FixtureBase):
         self.assertFalse([e for e in errors if self.GITLINK_DIR + "/" in e], errors)
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_gitlink_occupying_a_skill_directory_is_reported_once_not_walked(self):
+        self.git_init()
+        sub = ".claude/skills/vendored-skill"
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,%s" % ("2" * 40, sub))
+        self.write(sub + "/SKILL.md", "---\nname: vendored-skill\n---\n")
+        self.write(sub + "/extra.txt", "x\n")
+        with scrubbed_git_environ():
+            files = validate_toolkit.distributable_files(
+                self.fixture, prune=self.file_set().links)
+        self.assertFalse([f for f in files if f.startswith(sub)], files)
+        errors = self.errors()
+        self.assertEqual(
+            len([e for e in errors if sub + ": " + self.LINK_ERROR in e]), 1, errors)
+        self.assertFalse([e for e in errors if sub + "/" in e], errors)
+
+    def make_worktree_named(self, name):
+        """Point self.fixture at a copy of the product files in a directory
+        called name, or skip when the filesystem refuses that name."""
+        target = Path(self._tmp.name) / name
+        try:
+            copy_publishable(target)
+        except (OSError, ValueError) as exc:
+            self.skipTest("cannot create that directory name: %s"
+                          % exc.__class__.__name__)
+        self.fixture = target
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_worktree_directory_with_carriage_return_stays_in_git_mode(self):
+        self.make_worktree_named("work\rtree")
+        self.git_init()
+        self.assertEqual(self.file_set().mode, "git")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_undecodable_worktree_path_does_not_raise(self):
+        self.make_worktree_named(os.fsdecode(b"work\xfftree"))
+        self.git_init()
+        self.assertIn(self.file_set().mode, ("git", "tree"))
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_link_inside_a_checked_out_gitlink_is_not_walked(self):
         self.git_init()
         self.git("update-index", "--add", "--cacheinfo",
