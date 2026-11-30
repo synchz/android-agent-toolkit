@@ -455,18 +455,35 @@ def _any_link(root, path):
 GIT_READ_OPTIONS = ["--no-lazy-fetch", "--no-replace-objects"]
 
 
+def _resolve_git(root):
+    """(path, refused). path is the absolute git executable found on PATH, or
+    None when there is none. refused is True when one was found but sits in
+    the audited root or in the current directory, so it is not run. Callers
+    resolve once and pass the path to every git call."""
+    found = shutil.which("git")
+    if found is None:
+        return None, False
+    path = os.path.abspath(found)
+    directory = os.path.normcase(os.path.realpath(os.path.dirname(path)))
+    here = os.path.normcase(os.path.realpath(os.getcwd()))
+    top = os.path.normcase(os.path.realpath(str(root)))
+    if directory == here or directory == top or directory.startswith(top + os.sep):
+        return None, True
+    return path, False
+
+
 @functools.lru_cache(maxsize=None)
-def _git_supports_read_options():
+def _git_supports_read_options(git):
     try:
-        probe = subprocess.run(["git"] + GIT_READ_OPTIONS + ["version"],
+        probe = subprocess.run([git] + GIT_READ_OPTIONS + ["version"],
                                capture_output=True)
     except OSError:
         return False
     return probe.returncode == 0
 
 
-def _git_command(root, *args):
-    return ["git"] + GIT_READ_OPTIONS + ["-C", str(root)] + list(args)
+def _git_command(git, root, *args):
+    return [git] + GIT_READ_OPTIONS + ["-C", str(root)] + list(args)
 
 
 def _git_failure(reason):
@@ -480,7 +497,8 @@ def _git_files(root):
     git is missing or root is not the top of a work tree (tree mode). Once root
     is confirmed as a work tree top, a git problem is a failure FileSet, never
     None."""
-    if shutil.which("git") is None:
+    git, refused = _resolve_git(root)
+    if git is None and not refused:
         return None
     # A .git entry (directory, or file for a linked work tree) marks a
     # checkout. Git must then be able to inspect it; tree mode is only for a
@@ -493,11 +511,15 @@ def _git_files(root):
                             "and is not followed")
     uninspectable = (_git_failure("git could not inspect the checkout")
                      if git_entry else None)
+    if refused:
+        return (_git_failure("the git executable is inside the audited root or "
+                             "the current directory and was not run")
+                if git_entry else None)
     try:
         # Root discovery needs no object reads, so it runs without the read
         # options and works on any git.
         top = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            [git, "-C", str(root), "rev-parse", "--show-toplevel"],
             capture_output=True)
         # Read bytes: text mode would turn a carriage return in a directory
         # name into a newline and fail on undecodable names. Remove only
@@ -510,15 +532,15 @@ def _git_files(root):
             return uninspectable
     except OSError:
         return uninspectable
-    if not _git_supports_read_options():
+    if not _git_supports_read_options(git):
         return _git_failure("this git does not support the safe read options "
                             "(%s)" % " ".join(GIT_READ_OPTIONS))
     try:
         staged = subprocess.run(
-            _git_command(root, "ls-files", "-z", "--stage"),
+            _git_command(git, root, "ls-files", "-z", "--stage"),
             capture_output=True)
         others = subprocess.run(
-            _git_command(root, "ls-files", "-z", "--others",
+            _git_command(git, root, "ls-files", "-z", "--others",
                          "--exclude-standard"),
             capture_output=True)
     except OSError:
@@ -552,9 +574,12 @@ def _read_blobs(root, oids):
     found = {oid: None for oid in oids}
     if not oids:
         return found
+    git, _ = _resolve_git(root)
+    if git is None:
+        return found
     try:
         result = subprocess.run(
-            _git_command(root, "cat-file", "--batch"),
+            _git_command(git, root, "cat-file", "--batch"),
             input=("\n".join(oids) + "\n").encode("ascii"), capture_output=True)
     except OSError:
         return found

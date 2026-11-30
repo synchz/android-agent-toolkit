@@ -1284,6 +1284,84 @@ class BoundaryCase(FixtureBase):
         self.assertTrue(file_set.failure)
         self.assertNotIn(self._tmp.name, file_set.failure)
 
+    def fake_git_location(self, directory):
+        """Plant an executable named git in directory and return its path."""
+        planted = Path(directory) / "git"
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        return str(planted)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_every_git_call_uses_the_resolved_absolute_path(self):
+        self.git_init()
+        trusted = os.path.abspath(shutil.which("git"))
+        calls = []
+        real = subprocess.run
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            return real(command, *args, **kwargs)
+
+        validate_toolkit._git_supports_read_options.cache_clear()
+        try:
+            with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+                with scrubbed_git_environ():
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+                    validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
+        finally:
+            validate_toolkit._git_supports_read_options.cache_clear()
+        self.assertEqual(file_set.mode, "git")
+        self.assertGreaterEqual(len(calls), 4, calls)
+        for command in calls:
+            self.assertEqual(command[0], trusted, command)
+            self.assertTrue(os.path.isabs(command[0]), command)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_inside_the_root_is_unavailable_for_an_archive(self):
+        planted = self.fake_git_location(self.fixture / "bin")
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "tree")
+        self.assertFalse(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_inside_the_root_is_an_audit_error_in_a_checkout(self):
+        self.git_init()
+        planted = self.fake_git_location(self.fixture / "bin")
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        self.assertNotIn(self._tmp.name, file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_in_the_current_directory_is_refused(self):
+        self.git_init()
+        elsewhere = Path(self._tmp.name) / "elsewhere"
+        planted = self.fake_git_location(elsewhere)
+        calls = []
+        previous = os.getcwd()
+        os.chdir(str(elsewhere))
+        try:
+            with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+                with mock.patch.object(validate_toolkit.subprocess, "run",
+                                       lambda c, *a, **k: calls.append(c)):
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+                    blobs = validate_toolkit._read_blobs(self.fixture.resolve(), ["a" * 40])
+        finally:
+            os.chdir(previous)
+        self.assertEqual(calls, [])
+        self.assertTrue(file_set.failure)
+        self.assertEqual(blobs, {"a" * 40: None})
+
     def test_plain_directory_without_git_still_uses_tree_mode(self):
         self.assertFalse((self.fixture / ".git").exists())
         self.assertEqual(self.file_set().mode, "tree")
