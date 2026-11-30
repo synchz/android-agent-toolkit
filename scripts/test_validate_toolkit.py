@@ -114,6 +114,13 @@ class FixtureCase(FixtureBase):
                              capture_output=True, text=True)
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("ERROR [toolkit] README.md: required file is missing", bad.stdout)
+        (self.fixture / "README.md").write_text("restored\n", encoding="utf-8")
+
+        (self.fixture / ".env").write_text("X=1\n", encoding="utf-8")
+        planted = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
+                                 capture_output=True, text=True)
+        self.assertEqual(planted.returncode, 1, planted.stdout + planted.stderr)
+        self.assertIn("ERROR [toolkit] .env: private-only path", planted.stdout)
 
         missing = subprocess.run(
             [sys.executable, script, "--root", str(self.fixture / "no-such-dir")],
@@ -310,8 +317,10 @@ class BoundaryCase(FixtureBase):
     def test_git_mode_ignores_gitignored_local_settings(self):
         self.write(".claude/settings.local.json", "{}\n")
         self.assertIn(".claude/settings.local.json", self.file_set().paths)
+        self.assert_rejected(".claude/settings.local.json: private-only path")
         self.git_init()
         self.assertNotIn(".claude/settings.local.json", self.file_set().paths)
+        self.assertEqual(self.errors(), [])
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_mode_catches_force_added_ignored_file(self):
@@ -319,12 +328,65 @@ class BoundaryCase(FixtureBase):
         self.write(".claude/settings.local.json", "{}\n")
         self.git("add", "-f", ".claude/settings.local.json")
         self.assertIn(".claude/settings.local.json", self.file_set().paths)
+        self.assert_rejected(".claude/settings.local.json: private-only path")
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_mode_catches_untracked_unignored_file(self):
         self.git_init()
         self.write("planning/roadmap.md", "# Roadmap\n")
         self.assertIn("planning/roadmap.md", self.file_set().paths)
+        self.assert_rejected("planning/roadmap.md: private-only path")
+
+    @unittest.skipUnless(HAS_GIT, "git is not installed")
+    def test_git_mode_checks_path_of_staged_file_deleted_on_disk(self):
+        self.git_init()
+        self.write(".env", "X=1\n")
+        self.git("add", "-f", ".env")
+        (self.fixture / ".env").unlink()
+        self.assert_rejected(".env: private-only path")
+
+    # private paths
+    PRIVATE_PATHS = [
+        "CLAUDE.local.md",
+        ".claude/settings.local.json",
+        "planning/roadmap.md",
+        "docs/planning/notes.md",
+        ".claude/workflows/release.md",
+        ".claude/prompts/review.md",
+        ".env",
+        ".env.production",
+        "local.properties",
+        "release.jks",
+        "upload.keystore",
+        "credentials.json",
+        "id_ed25519",
+    ]
+
+    def test_private_paths_rejected(self):
+        for relative in self.PRIVATE_PATHS:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assert_rejected(relative + ": private-only path (private-path")
+                finally:
+                    (self.fixture / relative).unlink()
+
+    def test_private_path_findings_are_tagged_toolkit(self):
+        self.write(".env", "x\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("[toolkit] .env: private-only path"), errors)
+
+    def test_public_paths_not_flagged(self):
+        for relative in ["docs/plan-review.md", "templates/environment.md",
+                         ".claude/skills/android-select-architecture/references/keys.md"]:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assertFalse(
+                        [e for e in self.errors() if "private-path" in e])
+                finally:
+                    (self.fixture / relative).unlink()
 
     @unittest.skipUnless(HAS_GIT, "git is not installed")
     def test_git_unavailable_falls_back_to_tree(self):

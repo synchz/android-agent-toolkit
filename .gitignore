@@ -4,6 +4,18 @@ __pycache__/
 
 # Local Claude Code state
 .claude/settings.local.json
+CLAUDE.local.md
+
+# Credentials and local configuration; the validator also rejects these
+.env
+.env.*
+local.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
 
 # OS and editor files
 .DS_Store
