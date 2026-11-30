@@ -78,7 +78,8 @@ test-helper changes could not be.
   occurrences are reconciled by rule and fingerprint, so one allowlist entry
   covers exactly one occurrence.
 - Git reads run with `--no-lazy-fetch` and `--no-replace-objects`. The
-  validator falls back to tree mode when git does not support them.
+  In a confirmed work tree, git not supporting them is a validation error,
+  not a fall back to tree mode.
 - Publishable files or directories that cannot be read, and non-regular files
   such as FIFOs, fail the audit.
 - Submodule (gitlink) directories are not walked.
