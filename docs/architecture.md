@@ -147,7 +147,7 @@ that breaks these.
 
 The boundary rules run on the publishable file set. In a git checkout that is
 tracked files plus untracked files that are not ignored, and the summary line
-says `file set: git`. Without git, or with `--root` on a plain directory, it
+says `file set: git`. With `--root` on a plain directory or archive (no `.git` entry), it
 is every file under the root except `.git` (cache directories such as
 `__pycache__` are audited), and the line
 says `file set: tree`. Ignored files are not audited in git mode, so a file
@@ -165,7 +165,8 @@ validation error; the validator never falls back to tree mode there and does
 not bypass git's ownership check. A `.git` entry that is a symbolic link or
 junction is rejected before git runs. The validator runs one git executable,
 resolved from `PATH` once and used by its absolute path; a git located inside
-the audit root or the current directory is not run. Tree mode is used only
+the audit root or the current directory is not run. A root with a `.git`
+entry and no git on `PATH` is a validation error too. Tree mode is used only
 when git is missing or unusable and the root has no `.git` entry, or the root
 is not the top of a work tree (a standalone directory or an archive).
 

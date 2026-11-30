@@ -1114,12 +1114,24 @@ class BoundaryCase(FixtureBase):
         self.assertFalse([p for p in opened if "vendor" in p], opened)
         self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
 
-    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_git_unavailable_falls_back_to_tree(self):
-        self.git_init()
+        # An archive or plain directory: no .git entry, so tree mode is right.
+        self.assertFalse(os.path.lexists(self.fixture / ".git"))
         with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
             self.assertEqual(self.file_set().mode, "tree")
             self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_checkout_without_git_fails_closed(self):
+        self.git_init()
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
+            file_set = self.file_set()
+            self.assertEqual(file_set.mode, "git")
+            self.assertTrue(file_set.failure)
+            errors = self.errors()
+        matching = [e for e in errors if "git is not available to inspect the checkout" in e]
+        self.assertTrue(matching, errors)
+        self.assertNotIn(self._tmp.name, " ".join(matching))
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_subdirectory_of_a_repository_uses_tree_mode(self):

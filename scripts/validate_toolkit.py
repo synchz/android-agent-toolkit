@@ -499,13 +499,14 @@ def _git_files(root):
     is confirmed as a work tree top, a git problem is a failure FileSet, never
     None."""
     git, refused = _resolve_git(root)
-    if git is None and not refused:
-        return None
     # A .git entry (directory, or file for a linked work tree) marks a
     # checkout. Git must then be able to inspect it; tree mode is only for a
     # root with no .git entry at all.
     git_path = os.path.join(str(root), ".git")
     git_entry = os.path.lexists(git_path)
+    if git is None and not refused:
+        return (_git_failure("git is not available to inspect the checkout")
+                if git_entry else None)
     if git_entry and is_link_or_junction(git_path):
         # Git would read metadata outside the root before check_links reports it.
         return _git_failure("the .git entry is a symbolic link or junction "
