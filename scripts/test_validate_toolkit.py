@@ -2445,7 +2445,13 @@ class MarketplaceCase(FixtureBase):
 
 
 class PackageAuditCase(unittest.TestCase):
-    """The real repository's publishable file set."""
+    """Static check of the real repository's publishable file set.
+
+    This covers the files git tracks and the validator would publish. It does
+    not install the plugin; the comparison of an actual Claude Code plugin
+    install against the tracked files is recorded separately in
+    docs/verification/plugin-distribution.md.
+    """
 
     def paths(self):
         with scrubbed_git_environ():
