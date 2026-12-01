@@ -57,8 +57,9 @@ Other documented behaviour relied on:
   The documentation does not say what happens when a named skill is absent.
 - `claude plugin validate <dir>` is documented as finding `SKILL.md` files
   whose frontmatter does not parse. On version 2.1.316 it did not flag a
-  deliberately broken copy, so this toolkit does not rely on it. This has
-  not yet been re-tested on 2.1.332.
+  deliberately broken copy, so this toolkit does not rely on it. The same
+  result was observed on 2.1.332, see
+  [compatibility.md](compatibility.md).
 
 Fields this toolkit uses:
 
