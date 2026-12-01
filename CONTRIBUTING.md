@@ -3,8 +3,8 @@
 This repository holds reusable Claude Code assets for Android development:
 skills, agents, a validator and documentation. Contributions are welcome as
 pull requests. Read [docs/repository-boundaries.md](docs/repository-boundaries.md)
-first to see what belongs here, and [CLAUDE.md](CLAUDE.md) for the rules on
-writing reusable assets.
+first to see what belongs here, and [.claude/CLAUDE.md](.claude/CLAUDE.md)
+for the rules on writing reusable assets.
 
 ## Git Branching and Release Strategy
 
