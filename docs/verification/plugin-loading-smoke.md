@@ -144,3 +144,17 @@ trying a plugin install.
 - Hooks, MCP servers and commands were not part of the test.
 - This is "Exercised in Claude" for discovery of scratch copies only. Nothing
   here is "Verified in Android".
+
+## Review and test record (F01.03, 2026-12-01)
+
+- CodeRabbit CLI review of the committed changes against `beta`
+  (`coderabbit review --committed --base beta`): no findings across the
+  7 changed files.
+- Unit tests (`scripts/test_validate_toolkit.py` and
+  `scripts/test_check_claude_code.py`): 168 tests passed on Python 3.13.5 and
+  on Python 3.11.18.
+- `python scripts/validate_toolkit.py`: structural checks passed with 0
+  warnings on both Python versions. This does not verify Claude discovery or
+  Android builds.
+- The error lines printed during the test run come from negative test cases
+  that expect the validator to fail.
