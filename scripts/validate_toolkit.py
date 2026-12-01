@@ -874,7 +874,8 @@ def valid_reason(reason):
 
 
 def fingerprint(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:FINGERPRINT_LENGTH]
+    data = text.encode("utf-8", errors="surrogatepass")
+    return hashlib.sha256(data).hexdigest()[:FINGERPRINT_LENGTH]
 
 
 class Validator:
@@ -1145,7 +1146,7 @@ class Validator:
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
             self.error(manifest, "'name' is required", CLAUDE)
-        elif not NAME_RE.match(name):
+        elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
                        "single hyphens")
         for key in ("version", "description", "license"):

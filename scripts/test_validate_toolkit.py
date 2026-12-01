@@ -2123,6 +2123,22 @@ class PluginManifestCase(FixtureBase):
                 self.assert_toolkit_json_error(
                     "JSON constant %s is not allowed" % constant)
 
+    def test_unknown_key_with_surrogate(self):
+        escape = "\\" + "ud800"
+        text = self.raw_manifest().replace(
+            '"version":', '"%s": 1,\n  "version":' % escape, 1)
+        self.assertIn('"%s": 1' % escape, text)
+        self.write(MANIFEST, text)
+        self.assert_rejected("[toolkit] " + MANIFEST + ": unknown key")
+
+    def test_name_with_trailing_newline(self):
+        self.set_manifest(name="android-agent-toolkit\n")
+        self.assert_rejected("'name' must be lowercase")
+
+    def test_fingerprint_unchanged_for_ordinary_text(self):
+        self.assertEqual(validate_toolkit.fingerprint("abc"),
+                         hashlib.sha256(b"abc").hexdigest()[:12])
+
     def test_non_object(self):
         self.write(MANIFEST, "[]\n")
         self.assert_rejected("[claude] " + MANIFEST + ": must be a JSON object")
