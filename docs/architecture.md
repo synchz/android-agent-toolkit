@@ -20,6 +20,7 @@ into a consumer app's `.claude/` folder. The reasons are in
 README.md
 .claude-plugin/
   plugin.json                      plugin manifest, points at the .claude paths
+  marketplace.json                 local marketplace, lists the root plugin (source ./)
 .claude/
   CLAUDE.md                        maintainer instructions for this repository
   skills/
@@ -40,6 +41,7 @@ docs/verification/
   bootstrap.md                     what was run, with results
   smoke-test-architecture.md       planning-only runtime test, not yet run
   repository-boundaries.md         boundary audit record
+  plugin-distribution.md           local marketplace install record
 ```
 
 `.claude/skills/` and `.claude/agents/` hold the canonical assets. Everything
