@@ -2146,6 +2146,16 @@ class PluginManifestCase(FixtureBase):
         self.set_manifest(skills="./docs/")
         self.assert_rejected("'skills' must be './.claude/skills/'")
 
+    def test_missing_skills_key(self):
+        self.set_manifest(skills=DROP)
+        self.assert_rejected("[toolkit] " + MANIFEST + ": 'skills' is required "
+                             "by this toolkit and must be './.claude/skills/'")
+
+    def test_missing_agents_key(self):
+        self.set_manifest(agents=DROP)
+        self.assert_rejected("[toolkit] " + MANIFEST + ": 'agents' is required "
+                             "by this toolkit")
+
     def test_agents_string_rejected_as_toolkit(self):
         self.set_manifest(agents="./.claude/agents/android-architect.md")
         self.assert_rejected("[toolkit] " + MANIFEST + ": 'agents' must be a "
@@ -2218,7 +2228,8 @@ class PluginStructureCase(FixtureBase):
         self.assert_rejected("SKILL.md outside .claude/skills/<name>/")
 
     def test_real_repository_validates(self):
-        errors, _ = validate_toolkit.validate(ROOT)
+        with scrubbed_git_environ():
+            errors, _ = validate_toolkit.validate(ROOT)
         self.assertEqual(errors, [])
 
     def test_manifest_lists_agent_and_skills_directory(self):

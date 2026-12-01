@@ -40,8 +40,9 @@ Toolkit conventions checked (stricter than Claude Code):
     - plugin manifest (.claude-plugin/plugin.json): name follows the naming
       convention; version, description, author.name and license are present;
       only known keys (hooks, mcpServers, commands, engines and network are
-      refused); paths stay inside the root, have no '..', and exist; 'skills'
-      is ./.claude/skills/; 'agents' lists every .claude/agents/*.md once
+      refused); paths stay inside the root, have no '..', and exist; both
+      'skills' and 'agents' are required: 'skills' is ./.claude/skills/ and
+      'agents' lists every .claude/agents/*.md once
     - one canonical copy: no top-level skills/ or agents/ directory and no
       SKILL.md outside .claude/skills/<name>/
     - no CLAUDE.md at the plugin root (it is not loaded); maintainer
@@ -1140,7 +1141,10 @@ class Validator:
             elif key not in MANIFEST_KEYS:
                 self.error(manifest, "unknown key %s" % _field_label(key))
 
-        if "skills" in data:
+        if "skills" not in data:
+            self.error(manifest, "'skills' is required by this toolkit and "
+                       "must be '%s'" % MANIFEST_SKILLS_PATH)
+        else:
             path = self._manifest_path(manifest, "skills", data["skills"])
             if path is not None:
                 if data["skills"] != MANIFEST_SKILLS_PATH:
@@ -1149,7 +1153,9 @@ class Validator:
                 if not path.is_dir():
                     self.error(manifest, "'skills' path is not a directory")
         listed = set()
-        if "agents" in data:
+        if "agents" not in data:
+            self.error(manifest, "'agents' is required by this toolkit")
+        else:
             entries = data["agents"]
             if not isinstance(entries, list):
                 self.error(manifest, "'agents' must be a list of './' paths "
