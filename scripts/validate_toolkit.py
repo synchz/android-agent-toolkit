@@ -65,6 +65,9 @@ Toolkit conventions checked (stricter than Claude Code):
       name to the directory and treats description as recommended)
     - a skill name equals its directory; an agent name equals its file stem;
       both use lowercase letters, digits and single hyphens
+    - a skill name is at most 64 characters and its description at most 1024,
+      the Agent Skills specification limits (agentskills.io/specification,
+      read 2026-12-02); Claude Code does not document these two limits
     - only documented frontmatter fields appear (Claude Code ignores unknown
       fields silently)
     - the body is not empty; 'tools', when present, is not empty
@@ -190,6 +193,10 @@ MANIFEST_SKILLS_PATH = "./.claude/skills/"
 MANIFEST_AGENTS_PREFIX = "./.claude/agents/"
 
 SKILL_LISTING_LIMIT = 1536   # description + when_to_use, per the skills docs
+# Agent Skills specification, https://agentskills.io/specification (read 2026-12-02).
+# Claude Code does not document these two limits, so they are toolkit rules.
+SKILL_NAME_MAX = 64
+SKILL_DESCRIPTION_MAX = 1024
 SKILL_MAX_LINES = 500        # recommended SKILL.md size, per the skills docs
 AGENT_NAME_LIMIT = 256       # per the subagents docs
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")  # toolkit convention
@@ -1025,6 +1032,11 @@ class Validator:
                     self.error(skill_file,
                                "frontmatter: 'name' must be lowercase letters, "
                                "digits and single hyphens")
+                if len(name) > SKILL_NAME_MAX:
+                    self.error(skill_file,
+                               "frontmatter: 'name' is %d characters; the Agent "
+                               "Skills specification allows at most %d"
+                               % (len(name), SKILL_NAME_MAX))
                 if name != skill_dir.name:
                     self.error(skill_file,
                                "frontmatter: 'name' does not match directory '%s'"
@@ -1033,6 +1045,11 @@ class Validator:
             if not description or not isinstance(description, str):
                 self.error(skill_file, "frontmatter: 'description' is required by this toolkit")
             else:
+                if len(description) > SKILL_DESCRIPTION_MAX:
+                    self.error(skill_file,
+                               "frontmatter: 'description' is %d characters; the "
+                               "Agent Skills specification allows at most %d"
+                               % (len(description), SKILL_DESCRIPTION_MAX))
                 listing = len(description) + len(str(data.get("when_to_use", "")))
                 if listing > SKILL_LISTING_LIMIT:
                     self.error(skill_file,
