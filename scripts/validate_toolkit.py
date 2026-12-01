@@ -32,9 +32,20 @@ on 2026-11-12):
     - a subagent has 'name' and 'description'; its name is at most 256
       characters, does not start with '-' and does not contain ':'
     - SKILL.md under 500 lines is recommended (warning only)
+    - .claude-plugin/plugin.json is a JSON object with a 'name'; every path in
+      it is a string starting with './' (plugins reference, read 2026-12-02)
 
 Toolkit conventions checked (stricter than Claude Code):
     - required files exist
+    - plugin manifest (.claude-plugin/plugin.json): name follows the naming
+      convention; version, description, author.name and license are present;
+      only known keys (hooks, mcpServers, commands, engines and network are
+      refused); paths stay inside the root, have no '..', and exist; 'skills'
+      is ./.claude/skills/; 'agents' lists every .claude/agents/*.md once
+    - one canonical copy: no top-level skills/ or agents/ directory and no
+      SKILL.md outside .claude/skills/<name>/
+    - no CLAUDE.md at the plugin root (it is not loaded); maintainer
+      instructions live in .claude/CLAUDE.md
     - a skill declares 'name' and 'description' (Claude Code defaults the
       name to the directory and treats description as recommended)
     - a skill name equals its directory; an agent name equals its file stem;
@@ -51,8 +62,8 @@ Toolkit conventions checked (stricter than Claude Code):
     - boundary audit (see docs/repository-boundaries.md):
       private-path   no private-only file in the publishable set (personal
                      settings, CLAUDE.local.md, env files, keystores, keys,
-                     planning directories, .claude/ other than skills and
-                     agents)
+                     planning directories, .claude/ other than skills,
+                     agents and .claude/CLAUDE.md)
       secret-*       no likely secret in any UTF-8 file of the publishable
                      set (private key blocks, GitHub, Anthropic, AWS and
                      Google keys, credential names assigned a literal);
@@ -102,6 +113,7 @@ from __future__ import annotations
 import argparse
 import functools
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -117,7 +129,8 @@ REQUIRED_FILES = [
     "README.md",
     "LICENSE",
     "NOTICE",
-    "CLAUDE.md",
+    ".claude/CLAUDE.md",
+    ".claude-plugin/plugin.json",
     ".gitignore",
     ".claude/skills/android-select-architecture/SKILL.md",
     ".claude/skills/android-select-architecture/references/clean-architecture.md",
@@ -150,6 +163,15 @@ AGENT_FIELDS = {
     "hooks", "memory", "background", "omitClaudeMd", "effort", "isolation",
     "color", "initialPrompt", "experimental",
 }
+
+MANIFEST_KEYS = {
+    "name", "version", "description", "author", "homepage", "repository",
+    "license", "keywords", "skills", "agents",
+}
+MANIFEST_UNSHIPPED = {"hooks", "mcpServers", "commands"}
+MANIFEST_FORBIDDEN = {"engines", "network"}  # see docs/compatibility.md
+MANIFEST_SKILLS_PATH = "./.claude/skills/"
+MANIFEST_AGENTS_PREFIX = "./.claude/agents/"
 
 SKILL_LISTING_LIMIT = 1536   # description + when_to_use, per the skills docs
 SKILL_MAX_LINES = 500        # recommended SKILL.md size, per the skills docs
@@ -747,6 +769,7 @@ PRIVATE_SUFFIXES = {
 }
 PRIVATE_DIRECTORY = "planning"
 PUBLIC_CLAUDE_DIRS = {"skills", "agents"}
+PUBLIC_CLAUDE_FILES = {".claude/CLAUDE.md"}  # maintainer instructions
 
 
 def private_path_reason(relative):
@@ -762,9 +785,12 @@ def private_path_reason(relative):
         return PRIVATE_SUFFIXES[suffix]
     if PRIVATE_DIRECTORY in parts[:-1]:
         return "planning directory"
+    if relative in PUBLIC_CLAUDE_FILES:
+        return None
     if parts[0] == ".claude" and (len(parts) < 3 or parts[1] not in PUBLIC_CLAUDE_DIRS):
-        return ("only .claude/skills/ and .claude/agents/ are published; a "
-                "product-facing hook or setting needs a deliberate rule change")
+        return ("only .claude/skills/, .claude/agents/ and .claude/CLAUDE.md "
+                "are published; a product-facing hook or setting needs a "
+                "deliberate rule change")
     return None
 
 
@@ -1056,6 +1082,123 @@ class Validator:
                                "frontmatter: preloaded skill (fingerprint %s) does "
                                "not exist under .claude/skills/" % fingerprint(skill))
 
+    def _manifest_path(self, manifest, key, value):
+        """Resolve a manifest path value; report and return None when it is
+        not a './' string, has '..', leaves the root or crosses a link."""
+        if not isinstance(value, str) or not value.startswith("./"):
+            self.error(manifest, "'%s' path must be a string starting with './'"
+                       % key, CLAUDE)
+            return None
+        if ".." in value.replace("\\", "/").split("/"):
+            self.error(manifest, "'%s' path must not contain '..'" % key)
+            return None
+        path = Path(os.path.normpath(str(self.root / value)))
+        if not _inside(path, self.root) or path == self.root:
+            self.error(manifest, "'%s' path leaves the repository" % key)
+            return None
+        if self.linked(path) or _any_link(self.root, path):
+            self.error(manifest, "'%s' path goes through a link" % key)
+            return None
+        return path
+
+    def check_plugin_manifest(self):
+        manifest = self.root / ".claude-plugin" / "plugin.json"
+        if not manifest.is_file() or self.linked(manifest):
+            return  # check_required_files reports a missing manifest
+        text = self.read(manifest)
+        if text is None:
+            return
+        try:
+            data = json.loads(text)
+        except ValueError:
+            self.error(manifest, "not valid JSON", CLAUDE)
+            return
+        if not isinstance(data, dict):
+            self.error(manifest, "must be a JSON object", CLAUDE)
+            return
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            self.error(manifest, "'name' is required", CLAUDE)
+        elif not NAME_RE.match(name):
+            self.error(manifest, "'name' must be lowercase letters, digits and "
+                       "single hyphens")
+        for key in ("version", "description", "license"):
+            value = data.get(key)
+            if not isinstance(value, str) or not value.strip():
+                self.error(manifest, "'%s' is required by this toolkit" % key)
+        author = data.get("author")
+        if (not isinstance(author, dict) or not isinstance(author.get("name"), str)
+                or not author["name"].strip()):
+            self.error(manifest, "'author' must be an object with a nonblank "
+                       "'name'")
+        for key in sorted(data):
+            if key in MANIFEST_UNSHIPPED:
+                self.error(manifest, "'%s' is not shipped in this toolkit" % key)
+            elif key in MANIFEST_FORBIDDEN:
+                self.error(manifest, "'%s' is not allowed (see "
+                           "docs/compatibility.md)" % key)
+            elif key not in MANIFEST_KEYS:
+                self.error(manifest, "unknown key %s" % _field_label(key))
+
+        if "skills" in data:
+            path = self._manifest_path(manifest, "skills", data["skills"])
+            if path is not None:
+                if data["skills"] != MANIFEST_SKILLS_PATH:
+                    self.error(manifest, "'skills' must be '%s'"
+                               % MANIFEST_SKILLS_PATH)
+                if not path.is_dir():
+                    self.error(manifest, "'skills' path is not a directory")
+        listed = set()
+        if "agents" in data:
+            entries = data["agents"]
+            if not isinstance(entries, list):
+                self.error(manifest, "'agents' must be a list of './' paths "
+                           "(toolkit convention)")
+                entries = []
+            for entry in entries:
+                path = self._manifest_path(manifest, "agents", entry)
+                if path is None:
+                    continue
+                if entry in listed:
+                    self.error(manifest, "duplicate 'agents' entry")
+                listed.add(entry)
+                relative = entry[len(MANIFEST_AGENTS_PREFIX):]
+                if (not entry.startswith(MANIFEST_AGENTS_PREFIX) or "/" in relative
+                        or not relative.endswith(".md")):
+                    self.error(manifest, "'agents' entries must be .md files "
+                               "directly under %s" % MANIFEST_AGENTS_PREFIX)
+                if not path.is_file():
+                    self.error(manifest, "'agents' entry does not exist")
+        agents_dir = self.root / ".claude" / "agents"
+        if agents_dir.is_dir() and not self.linked(agents_dir):
+            for relative in self.lexical_walk(agents_dir)[0]:
+                if "/" not in relative and relative.endswith(".md"):
+                    if MANIFEST_AGENTS_PREFIX + relative not in listed:
+                        self.error(agents_dir / relative,
+                                   "agent file is not listed in the plugin "
+                                   "manifest 'agents'")
+
+    def check_duplicate_components(self):
+        """One canonical copy of each component. Duplicate agent names are
+        reported by check_agents; a skill name equals its directory name
+        (check_skills), so no separate skill-name check is needed. A
+        CLAUDE.md at the plugin root is also an error (toolkit rule)."""
+        root_claude = self.root / "CLAUDE.md"
+        if self.rel(root_claude) in self.links or root_claude.exists():
+            self.error(root_claude, "CLAUDE.md at the plugin root is not "
+                       "loaded and claude plugin validate warns; keep "
+                       "maintainer instructions in .claude/CLAUDE.md")
+        for name in ("skills", "agents"):
+            path = self.root / name
+            if self.rel(path) in self.links or path.is_dir():
+                self.error(path, "top-level directory duplicates "
+                           ".claude/%s/; keep one canonical copy" % name)
+        for path in self.walk():
+            if path.name == "SKILL.md":
+                parts = self.rel(path).split("/")
+                if not (len(parts) == 4 and parts[:2] == [".claude", "skills"]):
+                    self.error(path, "SKILL.md outside .claude/skills/<name>/")
+
     def iter_links(self, text):
         for number, line in enumerate(strip_code(text), start=1):
             for match in LINK_RE.finditer(line):
@@ -1284,6 +1427,8 @@ class Validator:
         self.check_required_files()
         skill_names = self.check_skills()
         self.check_agents(skill_names)
+        self.check_plugin_manifest()
+        self.check_duplicate_components()
         self.check_markdown()
         self.check_no_android_project()
         self.check_index()

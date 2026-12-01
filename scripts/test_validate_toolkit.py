@@ -12,6 +12,7 @@ working tree is modified. Standard library only.
 import ast
 import hashlib
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -185,7 +186,8 @@ def _reject_linked_source(root, relative):
 # list, deliberately independent of the validator's own file-set fallback
 # (which in tree mode includes ignored local files such as
 # .claude/settings.local.json).
-MANIFEST_FILES = (".gitattributes", ".gitignore", "CLAUDE.md", "CONTRIBUTING.md",
+MANIFEST_FILES = (".gitattributes", ".gitignore", ".claude/CLAUDE.md",
+                  ".claude-plugin/plugin.json", "CONTRIBUTING.md",
                   "LICENSE", "NOTICE", "README.md")
 MANIFEST_DIRECTORIES = (".claude/skills", ".claude/agents", "docs", "scripts",
                         "templates")
@@ -1910,7 +1912,7 @@ class BoundaryCase(FixtureBase):
             SKILL, SKILL_REF, AGENT, "templates/consumer-claude-guidance.md"]))
         for relative in files:
             self.assertFalse(relative.startswith(("docs/", "scripts/")), relative)
-            self.assertNotIn(relative, ("CLAUDE.md", ".gitignore"))
+            self.assertNotIn(relative, ("CLAUDE.md", ".claude/CLAUDE.md", ".gitignore"))
 
     PYCACHE = ".claude/skills/android-select-architecture/__pycache__/cache.pyc"
     NOT_PUBLISHABLE = (": would be copied with the asset but is not in the "
@@ -1951,7 +1953,7 @@ class BoundaryCase(FixtureBase):
         self.assert_rejected("docs/__pycache__/notes.txt: line 1: likely ")
 
     def test_maintainer_file_in_skill_dir_rejected(self):
-        shutil.copy2(str(self.fixture / "CLAUDE.md"),
+        shutil.copy2(str(self.fixture / ".claude/CLAUDE.md"),
                      str(self.fixture / ".claude/skills/android-select-architecture/CLAUDE.md"))
         self.assert_rejected(".claude/skills/android-select-architecture/CLAUDE.md: "
                              "maintainer-only or private file in a distributable asset "
@@ -1982,7 +1984,7 @@ class BoundaryCase(FixtureBase):
     def test_staged_maintainer_file_in_skill_dir_deleted_on_disk_rejected(self):
         relative = ".claude/skills/android-select-architecture/CLAUDE.md"
         self.git_init()
-        shutil.copy2(str(self.fixture / "CLAUDE.md"), str(self.fixture / relative))
+        shutil.copy2(str(self.fixture / ".claude/CLAUDE.md"), str(self.fixture / relative))
         self.git("add", relative)
         (self.fixture / relative).unlink()
         self.assert_rejected(relative + ": maintainer-only or private file in a "
@@ -2044,6 +2046,201 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn(relative, self.file_set().paths)
         self.assert_rejected(relative + ": would be copied with the asset but is not "
                              "in the publishable file set (distributable")
+
+
+MANIFEST = ".claude-plugin/plugin.json"
+DROP = object()
+
+
+class PluginManifestCase(FixtureBase):
+    """Plugin manifest loading, fields, paths and agent listing."""
+
+    def manifest(self):
+        return json.loads((self.fixture / MANIFEST).read_text(encoding="utf-8"))
+
+    def set_manifest(self, **changes):
+        data = self.manifest()
+        for key, value in changes.items():
+            if value is DROP:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        self.write(MANIFEST, json.dumps(data, indent=2) + "\n")
+
+    def fresh_fixture(self):
+        self.tearDown()
+        self.setUp()
+
+    def test_real_manifest_is_valid(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_invalid_json(self):
+        self.write(MANIFEST, "{not json")
+        self.assert_rejected("[claude] " + MANIFEST + ": not valid JSON")
+
+    def test_non_object(self):
+        self.write(MANIFEST, "[]\n")
+        self.assert_rejected("[claude] " + MANIFEST + ": must be a JSON object")
+
+    def test_missing_name(self):
+        self.set_manifest(name=DROP)
+        self.assert_rejected("[claude] " + MANIFEST + ": 'name' is required")
+
+    def test_bad_name(self):
+        self.set_manifest(name="Bad_Name")
+        self.assert_rejected("[toolkit] " + MANIFEST + ": 'name' must be lowercase")
+
+    def test_each_missing_toolkit_field(self):
+        for key in ("version", "description", "license", "author"):
+            with self.subTest(key=key):
+                self.fresh_fixture()
+                self.set_manifest(**{key: DROP})
+                self.assertTrue(any(e.startswith("[toolkit] " + MANIFEST)
+                                    and "'%s'" % key in e for e in self.errors()),
+                                self.errors())
+
+    def test_author_not_object(self):
+        self.set_manifest(author="someone")
+        self.assert_rejected("'author' must be an object")
+
+    def test_author_blank_name(self):
+        self.set_manifest(author={"name": "  "})
+        self.assert_rejected("'author' must be an object")
+
+    def test_unknown_key(self):
+        self.set_manifest(unexpected="x")
+        self.assert_rejected("[toolkit] " + MANIFEST + ": unknown key")
+
+    def test_unshipped_keys(self):
+        for key in ("hooks", "mcpServers", "commands"):
+            with self.subTest(key=key):
+                self.fresh_fixture()
+                self.set_manifest(**{key: []})
+                self.assert_rejected("'%s' is not shipped in this toolkit" % key)
+
+    def test_forbidden_keys(self):
+        for key in ("engines", "network"):
+            with self.subTest(key=key):
+                self.fresh_fixture()
+                self.set_manifest(**{key: []})
+                self.assert_rejected("'%s' is not allowed" % key)
+
+    def test_path_without_dot_slash(self):
+        self.set_manifest(skills=".claude/skills/")
+        self.assert_rejected("[claude] " + MANIFEST + ": 'skills' path must be a "
+                             "string starting with './'")
+
+    def test_path_not_string(self):
+        self.set_manifest(agents=[5])
+        self.assert_rejected("[claude] " + MANIFEST + ": 'agents' path must be")
+
+    def test_path_with_dotdot(self):
+        self.set_manifest(skills="./.claude/../.claude/skills/")
+        self.assert_rejected("'skills' path must not contain '..'")
+
+    def test_missing_skills_path(self):
+        shutil.rmtree(str(self.fixture / ".claude/skills"))
+        self.assert_rejected("'skills' path is not a directory")
+
+    def test_skills_path_must_be_canonical(self):
+        self.set_manifest(skills="./docs/")
+        self.assert_rejected("'skills' must be './.claude/skills/'")
+
+    def test_agents_string_rejected_as_toolkit(self):
+        self.set_manifest(agents="./.claude/agents/android-architect.md")
+        self.assert_rejected("[toolkit] " + MANIFEST + ": 'agents' must be a "
+                             "list of './' paths (toolkit convention)")
+
+    def test_missing_agent_path(self):
+        self.set_manifest(agents=["./.claude/agents/android-architect.md",
+                                  "./.claude/agents/missing.md"])
+        self.assert_rejected("'agents' entry does not exist")
+
+    def test_duplicate_agents_entry(self):
+        entry = "./.claude/agents/android-architect.md"
+        self.set_manifest(agents=[entry, entry])
+        self.assert_rejected("duplicate 'agents' entry")
+
+    def test_unlisted_agent_file(self):
+        self.set_manifest(agents=[])
+        self.assert_rejected(AGENT + ": agent file is not listed")
+
+    def test_non_md_agent_entry(self):
+        self.write(".claude/agents/notes.txt", "x\n")
+        self.set_manifest(agents=["./.claude/agents/android-architect.md",
+                                  "./.claude/agents/notes.txt"])
+        self.assert_rejected("'agents' entries must be .md files")
+
+    def test_agent_entry_outside_agents_dir(self):
+        self.set_manifest(agents=["./.claude/agents/android-architect.md",
+                                  "./README.md"])
+        self.assert_rejected("'agents' entries must be .md files")
+
+
+class PluginStructureCase(FixtureBase):
+    """Required files, one canonical copy, and the real repository."""
+
+    def test_missing_manifest(self):
+        (self.fixture / MANIFEST).unlink()
+        self.assert_rejected(MANIFEST + ": required file is missing")
+
+    def test_missing_claude_md(self):
+        (self.fixture / ".claude/CLAUDE.md").unlink()
+        self.assert_rejected(".claude/CLAUDE.md: required file is missing")
+
+    def test_root_claude_md_alone_is_not_enough(self):
+        (self.fixture / ".claude/CLAUDE.md").unlink()
+        self.write("CLAUDE.md", "# Maintainer notes\n")
+        self.assert_rejected(".claude/CLAUDE.md: required file is missing")
+        self.assert_rejected("[toolkit] CLAUDE.md: CLAUDE.md at the plugin "
+                             "root is not loaded")
+
+    def test_root_claude_md_rejected(self):
+        self.write("CLAUDE.md", "# Maintainer notes\n")
+        self.assert_rejected("[toolkit] CLAUDE.md: CLAUDE.md at the plugin "
+                             "root is not loaded")
+
+    def test_root_skills_directory(self):
+        self.write("skills/x/readme.txt", "x\n")
+        self.assert_rejected("skills: top-level directory duplicates .claude/skills/")
+
+    def test_root_agents_directory(self):
+        self.write("agents/x.txt", "x\n")
+        self.assert_rejected("agents: top-level directory duplicates .claude/agents/")
+
+    def test_stray_skill_md(self):
+        self.write("docs/SKILL.md", "---\nname: x\n---\nbody\n")
+        self.assert_rejected("docs/SKILL.md: SKILL.md outside .claude/skills/<name>/")
+
+    def test_nested_skill_md(self):
+        self.write(".claude/skills/android-select-architecture/references/SKILL.md",
+                   "x\n")
+        self.assert_rejected("SKILL.md outside .claude/skills/<name>/")
+
+    def test_real_repository_validates(self):
+        errors, _ = validate_toolkit.validate(ROOT)
+        self.assertEqual(errors, [])
+
+    def test_manifest_lists_agent_and_skills_directory(self):
+        data = json.loads((ROOT / MANIFEST).read_text(encoding="utf-8"))
+        self.assertIn("./.claude/agents/android-architect.md", data["agents"])
+        self.assertEqual(data["skills"], "./.claude/skills/")
+        self.assertTrue((ROOT / ".claude/skills/android-select-architecture").is_dir())
+
+    def test_skill_and_agent_files_at_manual_copy_paths(self):
+        for relative in (SKILL, SKILL_REF, AGENT):
+            self.assertTrue((ROOT / relative).is_file(), relative)
+
+
+class PluginBoundaryCase(unittest.TestCase):
+    def test_claude_md_is_public(self):
+        self.assertIsNone(validate_toolkit.private_path_reason(".claude/CLAUDE.md"))
+
+    def test_other_claude_files_stay_private(self):
+        for relative in (".claude/other.md", ".claude/settings.local.json",
+                         ".claude/CLAUDE.local.md", ".claude/sub/CLAUDE.md"):
+            with self.subTest(relative=relative):
+                self.assertIsNotNone(validate_toolkit.private_path_reason(relative))
 
 
 if __name__ == "__main__":
