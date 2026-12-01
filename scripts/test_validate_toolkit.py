@@ -9,12 +9,19 @@ deliberate defect and asserts that the validator reports it. Nothing in the
 working tree is modified. Standard library only.
 """
 
+import ast
+import hashlib
+import importlib.util
+import os
+import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -27,13 +34,206 @@ SKILL_REF = ".claude/skills/android-select-architecture/references/clean-archite
 AGENT = ".claude/agents/android-architect.md"
 
 
-class FixtureCase(unittest.TestCase):
+def _git_supports_audit_options():
+    """True when git is installed and accepts the validator's read options,
+    probed rather than inferred from a version number (otherwise the
+    validator uses tree mode)."""
+    if shutil.which("git") is None:
+        return False
+    try:
+        probe = subprocess.run(
+            ["git"] + validate_toolkit.GIT_READ_OPTIONS + ["version"],
+            capture_output=True, text=True)
+    except OSError:
+        return False
+    return probe.returncode == 0
+
+
+HAS_GIT = _git_supports_audit_options()
+
+
+def fake_secrets():
+    """(rule, synthetic value) pairs. Every value is assembled from fragments
+    at runtime so that no complete secret-like string exists in this file."""
+    return [
+        ("secret-private-key",
+         "-" * 5 + "BEGIN " + "OPENSSH " + "PRIVATE" + " KEY" + "-" * 5),
+        ("secret-private-key",
+         "-" * 5 + "BEGIN " + "RSA " + "PRIVATE" + " KEY" + "-" * 5),
+        ("secret-github-token", "gh" + "p_" + "A1b2" * 9),
+        ("secret-github-token", "github" + "_pat_" + "Z9y8_" * 5),
+        ("secret-anthropic-key", "sk-" + "ant-" + "api03-" + "Xy9_" * 6),
+        ("secret-aws-key-id", "AK" + "IA" + "Q" * 16),
+        ("secret-google-api-key", "AI" + "za" + "Sy" + "B7c-" * 8 + "D"),
+        ("secret-assignment", "pass" + "word = " + '"' + "hunter2" + "-x9Q" + '"'),
+        ("secret-assignment", "store" + "Password " + "'" + "s3cr" * 3 + "'"),
+    ]
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+NETWORK_MODULES = {"socket", "ssl", "http", "urllib.request", "ftplib", "smtplib",
+                   "poplib", "imaplib", "telnetlib", "xmlrpc", "asyncio"}
+ENVIRONMENT_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv"}
+
+
+def environment_or_network_uses(source):
+    """Return descriptions of environment reads and network imports. Names
+    bound to the os module by 'import os' or 'import os as x' are tracked, and
+    for 'from pkg import member' the qualified member (pkg.member) is checked
+    as well as the package."""
+    def is_network(module):
+        return any(module == n or module.startswith(n + ".") for n in NETWORK_MODULES)
+
+    tree = ast.parse(source)
+    os_names = {"os"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            os_names.update(alias.asname for alias in node.names
+                            if alias.name == "os" and alias.asname)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += ["import %s" % a.name for a in node.names if is_network(a.name)]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if node.module == "os":
+                found += ["from os import %s" % a.name for a in node.names
+                          if a.name in ENVIRONMENT_NAMES]
+            if is_network(node.module):
+                found.append("import %s" % node.module)
+            else:
+                found += ["import %s.%s" % (node.module, a.name)
+                          for a in node.names
+                          if is_network("%s.%s" % (node.module, a.name))]
+        if (isinstance(node, ast.Attribute) and node.attr in ENVIRONMENT_NAMES
+                and isinstance(node.value, ast.Name) and node.value.id in os_names):
+            found.append("os.%s" % node.attr)
+    return found
+
+
+def absolute_imports(source):
+    """Top-level names of every absolute import in source."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return sorted(names)
+
+
+def module_is_stdlib(name):
+    """True when name is built in, frozen or installed with the standard
+    library rather than in site-packages. Works on Python 3.8+."""
+    if name in sys.builtin_module_names:
+        return True
+    try:
+        spec = importlib.util.find_spec(name)
+    except (ImportError, ValueError):
+        return False
+    if spec is None:
+        return False
+    if spec.origin in ("built-in", "frozen"):
+        return True
+    origin = spec.origin
+    if not origin and spec.submodule_search_locations:
+        origin = list(spec.submodule_search_locations)[0]
+    if not origin:
+        return False
+    real = os.path.realpath(origin)
+    if "site-packages" in real or "dist-packages" in real:
+        return False
+    paths = sysconfig.get_paths()
+    homes = {os.path.realpath(paths["stdlib"]), os.path.realpath(paths["platstdlib"]),
+             os.path.realpath(os.path.join(sys.base_prefix, "DLLs"))}
+    return any(real.startswith(home + os.sep) for home in homes)
+
+
+# Variables that move git away from the repository it was pointed at with -C.
+GIT_LOCATION_VARIABLES = (
+    "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+
+
+def git_env():
+    """A copy of the environment without any repository-location variable,
+    so a hook or alternate-index workflow cannot redirect fixture git."""
+    return {key: value for key, value in os.environ.items()
+            if key not in GIT_LOCATION_VARIABLES}
+
+
+def scrubbed_git_environ():
+    """Context manager: os.environ without repository-location variables,
+    for in-process validator calls whose git children inherit it."""
+    return mock.patch.dict(os.environ, git_env(), clear=True)
+
+
+def _reject_linked_source(root, relative):
+    """Raise when relative, or any directory above it, is a symbolic link."""
+    current = Path(root)
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("fixture source is linked, not copied: %s" % relative)
+
+
+# Product files a fixture needs when git cannot list them. This is a fixed
+# list, deliberately independent of the validator's own file-set fallback
+# (which in tree mode includes ignored local files such as
+# .claude/settings.local.json).
+MANIFEST_FILES = (".gitattributes", ".gitignore", "CLAUDE.md", "CONTRIBUTING.md",
+                  "LICENSE", "NOTICE", "README.md")
+MANIFEST_DIRECTORIES = (".claude/skills", ".claude/agents", "docs", "scripts",
+                        "templates")
+
+
+def fixture_manifest(root):
+    """Sorted POSIX paths of the product files to copy into a fixture: the
+    tracked plus untracked-not-ignored files from plain git when it can list
+    them, otherwise MANIFEST_FILES and MANIFEST_DIRECTORIES."""
+    root = Path(root)
+    if shutil.which("git") is not None:
+        try:
+            listing = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others",
+                 "--exclude-standard"], capture_output=True, env=git_env())
+        except OSError:
+            listing = None
+        if listing is not None and listing.returncode == 0:
+            names = listing.stdout.decode("utf-8", "surrogateescape").split("\0")
+            return sorted(n for n in names if n and "__pycache__" not in n.split("/"))
+    found = [name for name in MANIFEST_FILES if (root / name).is_file()]
+    for directory in MANIFEST_DIRECTORIES:
+        for current, dirnames, filenames in os.walk(str(root / directory)):
+            dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+            for name in filenames:
+                found.append(Path(current, name).relative_to(root).as_posix())
+    return sorted(found)
+
+
+def copy_publishable(destination, root=None, manifest=None):
+    """Copy the product files listed by fixture_manifest (or manifest), so a
+    maintainer's ignored local files never leak into a fixture. Linked
+    sources are refused."""
+    root = Path(ROOT if root is None else root)
+    for relative in (fixture_manifest(root) if manifest is None else manifest):
+        source = root / relative
+        _reject_linked_source(root, relative)
+        if source.is_file():
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(target))
+
+
+class FixtureBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="toolkit-fixture-")
         self.fixture = Path(self._tmp.name) / "toolkit"
-        shutil.copytree(
-            ROOT, self.fixture,
-            ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        copy_publishable(self.fixture)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -49,8 +249,52 @@ class FixtureCase(unittest.TestCase):
         path = self.fixture / relative
         path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
 
+    def write(self, relative, text):
+        path = self.fixture / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def symlink(self, relative, target):
+        """Create a symbolic link at relative pointing at target, or skip the
+        test where the platform or account cannot create one."""
+        path = self.fixture / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(str(target), str(path),
+                       target_is_directory=Path(target).is_dir())
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest("cannot create symbolic links here: %s"
+                          % exc.__class__.__name__)
+
+    def outside(self, relative):
+        """A path in the temporary directory but outside the fixture."""
+        path = Path(self._tmp.name) / "outside" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def validate(self, **kwargs):
+        """validate() on the fixture; the one route for direct calls."""
+        with scrubbed_git_environ():
+            return validate_toolkit.validate(self.fixture, **kwargs)
+
     def errors(self):
-        return validate_toolkit.validate(self.fixture)[0]
+        return self.validate()[0]
+
+    def run_cli(self, *extra, env=None, **kwargs):
+        script = str(SCRIPTS / "validate_toolkit.py")
+        return subprocess.run(
+            [sys.executable, script, "--root", str(self.fixture)] + list(extra),
+            capture_output=True, text=True,
+            env=git_env() if env is None else env, **kwargs)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.fixture)] + list(args), check=True,
+                       capture_output=True, text=True, env=git_env())
+
+    def git_init(self):
+        # Fixtures use 40-digit object ids, so pin the hash algorithm.
+        self.git("init", "-q", "--object-format=sha1")
+        self.git("add", "-A")
 
     def assert_rejected(self, fragment):
         errors = self.errors()
@@ -58,25 +302,97 @@ class FixtureCase(unittest.TestCase):
             any(fragment in e for e in errors),
             "expected an error containing %r, got: %r" % (fragment, errors))
 
+
+class FixtureCase(FixtureBase):
+    """Structural checks on skills, agents, links and layout."""
+
     # valid input
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_git_index_file_does_not_redirect_fixture(self):
+        bogus = Path(self._tmp.name) / "bogus-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(bogus),
+                                          "GIT_DIR": str(bogus) + "-dir"}):
+            self.git_init()
+            self.assertEqual(self.errors(), [])
+            with scrubbed_git_environ():
+                mode = validate_toolkit.publishable_files(self.fixture).mode
+            self.assertEqual(mode, "git")
+            result = self.run_cli()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("file set: git", result.stdout)
+        self.assertFalse(bogus.exists())
+        self.assertTrue((self.fixture / ".git" / "index").exists())
+
+    def test_copy_publishable_rejects_linked_sources(self):
+        source = Path(self._tmp.name) / "source"
+        (source / "real").mkdir(parents=True)
+        (source / "real" / "inner.md").write_text("x\n", encoding="utf-8")
+        (source / "plain.md").write_text("x\n", encoding="utf-8")
+        outside = self.outside("target.md")
+        outside.write_text("secret\n", encoding="utf-8")
+        copy_publishable(Path(self._tmp.name) / "ok", root=source,
+                         manifest=["plain.md"])
+        self.assertTrue((Path(self._tmp.name) / "ok" / "plain.md").is_file())
+        try:
+            os.symlink(str(outside), str(source / "link.md"))
+            os.symlink(str(source / "real"), str(source / "linkdir"),
+                       target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("cannot create symbolic links here")
+        for relative in ("link.md", "linkdir/inner.md"):
+            with self.subTest(path=relative):
+                with self.assertRaises(ValueError):
+                    copy_publishable(Path(self._tmp.name) / ("bad-" + relative[:4]),
+                                     root=source, manifest=[relative])
+
+    def test_fixture_manifest_excludes_ignored_local_files_without_git(self):
+        source = Path(self._tmp.name) / "source"
+        for relative in ("README.md", "docs/status.md", ".claude/skills/s/SKILL.md",
+                         ".claude/settings.local.json", "docs/__pycache__/x.pyc"):
+            (source / relative).parent.mkdir(parents=True, exist_ok=True)
+            (source / relative).write_text("x\n", encoding="utf-8")
+        with mock.patch.object(shutil, "which", return_value=None):
+            manifest = fixture_manifest(source)
+        self.assertEqual(manifest, [".claude/skills/s/SKILL.md", "README.md",
+                                    "docs/status.md"])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_fixture_manifest_excludes_ignored_local_files_with_git(self):
+        source = Path(self._tmp.name) / "source"
+        for relative, text in ((".gitignore", "settings.local.json\n"),
+                               ("README.md", "x\n"),
+                               (".claude/settings.local.json", "{}\n")):
+            (source / relative).parent.mkdir(parents=True, exist_ok=True)
+            (source / relative).write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "init", "-q"], check=True,
+                       capture_output=True, env=git_env())
+        self.assertEqual(fixture_manifest(source), [".gitignore", "README.md"])
+
     def test_unmodified_copy_passes(self):
         self.assertEqual(self.errors(), [])
 
     def test_cli_exit_codes(self):
         script = str(SCRIPTS / "validate_toolkit.py")
         ok = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=git_env())
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
         (self.fixture / "README.md").unlink()
         bad = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=git_env())
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("ERROR [toolkit] README.md: required file is missing", bad.stdout)
+        (self.fixture / "README.md").write_text("restored\n", encoding="utf-8")
+
+        (self.fixture / ".env").write_text("X=1\n", encoding="utf-8")
+        planted = subprocess.run([sys.executable, script, "--root", str(self.fixture)],
+                                 capture_output=True, text=True, env=git_env())
+        self.assertEqual(planted.returncode, 1, planted.stdout + planted.stderr)
+        self.assertIn("ERROR [toolkit] .env: private-only path", planted.stdout)
 
         missing = subprocess.run(
             [sys.executable, script, "--root", str(self.fixture / "no-such-dir")],
-            capture_output=True, text=True)
+            capture_output=True, text=True, env=git_env())
         self.assertEqual(missing.returncode, 2)
 
     # required files
@@ -84,10 +400,15 @@ class FixtureCase(unittest.TestCase):
         (self.fixture / AGENT).unlink()
         self.assert_rejected(AGENT + ": required file is missing")
 
+    def test_missing_boundaries_doc(self):
+        (self.fixture / "docs/repository-boundaries.md").unlink()
+        self.assert_rejected("docs/repository-boundaries.md: required file is missing")
+
     def test_missing_skill_reference(self):
         (self.fixture / SKILL_REF).unlink()
         self.assert_rejected(SKILL_REF + ": required file is missing")
-        self.assert_rejected("broken link 'references/clean-architecture.md'")
+        self.assert_rejected("broken link (link target fingerprint %s)"
+                             % fingerprint("references/clean-architecture.md"))
 
     # skill metadata
     def test_skill_without_frontmatter(self):
@@ -115,7 +436,8 @@ class FixtureCase(unittest.TestCase):
     def test_skill_unknown_field(self):
         self.edit(SKILL, "name: android-select-architecture",
                   "name: android-select-architecture\nallowed_tools: Read")
-        self.assert_rejected("unknown field 'allowed_tools'")
+        self.assert_rejected("unknown field field fingerprint %s"
+                             % fingerprint("allowed_tools"))
 
     def test_skill_unquoted_colon_in_value(self):
         self.edit(SKILL, "description: ", "description: Note: ")
@@ -193,7 +515,8 @@ class FixtureCase(unittest.TestCase):
 
     def test_agent_preloads_missing_skill(self):
         self.edit(AGENT, "  - android-select-architecture", "  - android-missing-skill")
-        self.assert_rejected("preloaded skill 'android-missing-skill' does not exist")
+        self.assert_rejected("preloaded skill (fingerprint %s) does not exist"
+                             % fingerprint("android-missing-skill"))
 
     def test_agent_name_differs_from_file(self):
         self.edit(AGENT, "name: android-architect", "name: architect")
@@ -202,7 +525,8 @@ class FixtureCase(unittest.TestCase):
     # links and portability
     def test_broken_link_in_docs(self):
         self.append("README.md", "\nSee [missing](docs/does-not-exist.md).\n")
-        self.assert_rejected("broken link 'docs/does-not-exist.md'")
+        self.assert_rejected("broken link (link target fingerprint %s)"
+                             % fingerprint("docs/does-not-exist.md"))
 
     def test_link_inside_code_block_is_ignored(self):
         self.append("README.md", "\n```\n[missing](docs/does-not-exist.md)\n```\n")
@@ -229,6 +553,77 @@ class FixtureCase(unittest.TestCase):
         self.append(SKILL_REF, "\nThe Task " + "Manager app uses this.\n")
         self.assert_rejected("example-app name in a reusable asset")
 
+    # diagnostics never echo link targets or frontmatter values
+    MARKER = "Conf" + "idential" + "Codename" + "Q7x9Z2"
+
+    def assert_cli_hides(self, target, fragment):
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn(fragment, result.stdout)
+        self.assertIn("link target fingerprint %s" % fingerprint(target), result.stdout)
+        self.assertNotIn(self.MARKER, output)
+        self.assertNotIn(self.MARKER[4:20], output)
+
+    def test_broken_link_target_is_not_printed(self):
+        target = "missing-" + self.MARKER + ".md"
+        self.append("docs/architecture.md", "\nSee [x](%s).\n" % target)
+        self.assert_cli_hides(target, "broken link")
+
+    def test_leaving_and_absolute_link_targets_are_not_printed(self):
+        path = self.fixture / "docs/architecture.md"
+        original = path.read_text(encoding="utf-8")
+        for target, fragment in [("../../" + self.MARKER + ".md", "leaves the repository"),
+                                 ("/" + self.MARKER + ".md", "absolute link")]:
+            with self.subTest(fragment=fragment):
+                try:
+                    self.append("docs/architecture.md", "\nSee [x](%s).\n" % target)
+                    self.assert_cli_hides(target, fragment)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_frontmatter_values_are_not_printed(self):
+        name_line = "name: android-select-architecture"
+        cases = [
+            ("skill name", SKILL, name_line, "name: " + self.MARKER),
+            ("agent skills", AGENT, "  - android-select-architecture",
+             "  - " + self.MARKER),
+            ("unparseable line", SKILL, name_line,
+             name_line + "\nnot a key " + self.MARKER),
+            ("indented line", SKILL, name_line, name_line + "\n  " + self.MARKER),
+        ]
+        for label, relative, old, new in cases:
+            with self.subTest(case=label):
+                path = self.fixture / relative
+                original = path.read_text(encoding="utf-8")
+                try:
+                    self.edit(relative, old, new)
+                    errors = self.errors()
+                    self.assertTrue(errors, "fixture precondition: no error")
+                    self.assertFalse([e for e in errors if self.MARKER in e], errors)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_unknown_frontmatter_key_is_never_printed(self):
+        token = "gh" + "p_" + "A1b2" * 9  # synthetic, built from fragments
+        for label, relative, anchor in [
+                ("skill", SKILL, "name: android-select-architecture"),
+                ("agent", AGENT, "tools: ")]:
+            with self.subTest(case=label):
+                path = self.fixture / relative
+                original = path.read_text(encoding="utf-8")
+                try:
+                    self.edit(relative, anchor, token + ": x\n" + anchor)
+                    result = self.run_cli()
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertNotIn(token, output)
+                    self.assertNotIn(token[:12], output)
+                    self.assertIn("field fingerprint %s" % fingerprint(token),
+                                  result.stdout)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
     # no bundled application
     def test_bundled_gradle_project(self):
         app = self.fixture / "examples" / "app"
@@ -236,6 +631,1419 @@ class FixtureCase(unittest.TestCase):
         (app / "settings.gradle.kts").write_text("rootProject.name = \"x\"\n",
                                                  encoding="utf-8")
         self.assert_rejected("must not bundle an application")
+
+
+class BoundaryCase(FixtureBase):
+    """Public and private repository boundary audit."""
+
+    def file_set(self):
+        with scrubbed_git_environ():
+            return validate_toolkit.publishable_files(self.fixture)
+
+    # file set
+    def test_clean_checkout_passes_in_tree_mode(self):
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertEqual(self.errors(), [])
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: tree", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_clean_checkout_passes_in_git_mode(self):
+        self.git_init()
+        self.assertEqual(self.file_set().mode, "git")
+        self.assertEqual(self.errors(), [])
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: git", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_ignores_gitignored_local_settings(self):
+        self.write(".claude/settings.local.json", "{}\n")
+        self.assertIn(".claude/settings.local.json", self.file_set().paths)
+        self.assert_rejected(".claude/settings.local.json: private-only path")
+        self.git_init()
+        self.assertNotIn(".claude/settings.local.json", self.file_set().paths)
+        self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_catches_force_added_ignored_file(self):
+        self.git_init()
+        self.write(".claude/settings.local.json", "{}\n")
+        self.git("add", "-f", ".claude/settings.local.json")
+        self.assertIn(".claude/settings.local.json", self.file_set().paths)
+        self.assert_rejected(".claude/settings.local.json: private-only path")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_catches_untracked_unignored_file(self):
+        self.git_init()
+        self.write("planning/roadmap.md", "# Roadmap\n")
+        self.assertIn("planning/roadmap.md", self.file_set().paths)
+        self.assert_rejected("planning/roadmap.md: private-only path")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_checks_path_of_staged_file_deleted_on_disk(self):
+        self.git_init()
+        self.write(".env", "X=1\n")
+        self.git("add", "-f", ".env")
+        (self.fixture / ".env").unlink()
+        self.assert_rejected(".env: private-only path")
+
+    # private paths
+    PRIVATE_PATHS = [
+        "CLAUDE.local.md",
+        ".claude/settings.local.json",
+        "planning/roadmap.md",
+        "docs/planning/notes.md",
+        ".claude/workflows/release.md",
+        ".claude/prompts/review.md",
+        ".env",
+        ".env.production",
+        "local.properties",
+        "release.jks",
+        "upload.keystore",
+        "credentials.json",
+        "id_ed25519",
+    ]
+
+    def test_private_paths_rejected(self):
+        for relative in self.PRIVATE_PATHS:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assert_rejected(relative + ": private-only path (private-path")
+                finally:
+                    (self.fixture / relative).unlink()
+
+    def test_private_path_findings_are_tagged_toolkit(self):
+        self.write(".env", "x\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertTrue(errors[0].startswith("[toolkit] .env: private-only path"), errors)
+
+    def test_public_paths_not_flagged(self):
+        for relative in ["docs/plan-review.md", "templates/environment.md",
+                         ".claude/skills/android-select-architecture/references/keys.md"]:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assertFalse(
+                        [e for e in self.errors() if "private-path" in e])
+                finally:
+                    (self.fixture / relative).unlink()
+
+    # staged and working copies
+    GIT_IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "commit.gpgsign=false")
+
+    def commit(self, message):
+        self.git(*(self.GIT_IDENTITY + ("commit", "-q", "--no-verify", "-m", message)))
+
+    def stage_secret_then_restore(self, relative):
+        """Stage relative with a token appended, then put back the original
+        working text. Return (token, line number of the staged token)."""
+        token = "gh" + "p_" + "A1b2" * 9
+        path = self.fixture / relative
+        original = path.read_text(encoding="utf-8")
+        line = self.append_line(relative, "token " + token)
+        self.git("add", relative)
+        path.write_text(original, encoding="utf-8")
+        return token, line
+
+    def assert_secret_reported(self, relative, line, rule="secret-github-token"):
+        errors = self.errors()
+        expected = "%s: line %d: " % (relative, line)
+        self.assertTrue(any(expected in e and "(%s, fingerprint " % rule in e
+                            for e in errors),
+                        "expected %r with %s, got: %r" % (expected, rule, errors))
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_scans_staged_secret_with_clean_working_copy(self):
+        self.git_init()
+        _, line = self.stage_secret_then_restore("docs/status.md")
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_scans_staged_secret_deleted_on_disk(self):
+        self.git_init()
+        _, line = self.stage_secret_then_restore("docs/status.md")
+        (self.fixture / "docs/status.md").unlink()
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_scans_unstaged_working_copy(self):
+        self.git_init()
+        line = self.append_line("docs/status.md", "token " + "gh" + "p_" + "A1b2" * 9)
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_scans_untracked_unignored_file(self):
+        self.git_init()
+        self.write("docs/notes.md", "token " + "gh" + "p_" + "A1b2" * 9 + "\n")
+        self.assertIn("docs/notes.md", self.file_set().paths)
+        self.assert_secret_reported("docs/notes.md", 1)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_and_working_secret_reported_once(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/status.md", "token " + token)
+        self.git("add", "docs/status.md")
+        self.append("docs/status.md", "More text.\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(fingerprint(token), errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_rejects_unmerged_index_entry(self):
+        self.git_init()
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "left")
+        self.append("docs/status.md", "Left side.\n")
+        self.git("add", "docs/status.md")
+        self.commit("left")
+        self.git("checkout", "-q", "-b", "right", "HEAD~1")
+        self.append("docs/status.md", "Right side.\n")
+        self.git("add", "docs/status.md")
+        self.commit("right")
+        merge = subprocess.run(
+            ["git", "-C", str(self.fixture)] + list(self.GIT_IDENTITY)
+            + ["-c", "merge.ff=only", "merge", "-q", "--no-ff", "--no-edit",
+               "left"],
+            capture_output=True, text=True, env=git_env())
+        self.assertNotEqual(merge.returncode, 0, "fixture precondition: no conflict")
+        self.assertIn("docs/status.md", self.file_set().unmerged)
+        self.assert_rejected("docs/status.md: unmerged index entry (index")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_mode_fails_on_unreadable_index_blob(self):
+        self.git_init()
+        self.git("update-index", "--add", "--info-only", "--cacheinfo",
+                 "100644,%s,docs/ghost.md" % ("1" * 40))
+        self.assert_rejected("docs/ghost.md: staged copy cannot be read (index")
+
+    # symbolic links and submodules
+    LINK_ERROR = "symbolic link or submodule (link: not followed"
+
+    def test_external_file_symlink_rejected_and_not_read(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        target = self.outside("leak.md")
+        target.write_text("token " + token + "\n", encoding="utf-8")
+        self.symlink("docs/leak.md", target)
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn("ERROR [toolkit] docs/leak.md: " + self.LINK_ERROR, result.stdout)
+        self.assertNotIn(fingerprint(token), output)
+        self.assertNotIn(token, output)
+        self.assertNotIn(self._tmp.name, output)
+        self.assertNotIn(str(Path(self._tmp.name).resolve()), output)
+
+    def test_directory_symlink_rejected_and_not_descended(self):
+        target = self.outside("ext/inner.md").parent
+        (target / "inner.md").write_text("[x](does-not-exist.md)\n", encoding="utf-8")
+        self.symlink("docs/ext", target)
+        errors = self.errors()
+        self.assertEqual([e for e in errors if "docs/ext" in e],
+                         ["[toolkit] docs/ext: " + self.LINK_ERROR
+                          + "; use a regular file or directory)"], errors)
+        self.assertFalse([e for e in errors if "docs/ext/" in e], errors)
+
+    def test_dangling_symlink_rejected(self):
+        self.symlink("docs/missing.md", self.outside("no-such-file.md"))
+        self.assert_rejected("docs/missing.md: " + self.LINK_ERROR)
+
+    def test_link_below_nested_git_directory_is_reported(self):
+        nested = self.fixture / ".claude" / "skills" / "nested-skill" / ".git"
+        nested.mkdir(parents=True, exist_ok=True)
+        self.symlink(".claude/skills/nested-skill/.git/escape",
+                     self.outside("target.md"))
+        self.assert_rejected(".claude/skills/nested-skill/.git/escape: " + self.LINK_ERROR)
+
+    def test_unlistable_skills_directory_is_an_error_not_a_traceback(self):
+        real = Path.iterdir
+        skills = self.fixture / ".claude" / "skills"
+
+        def fail(path):
+            if path == skills:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(Path, "iterdir", fail):
+            errors = self.errors()
+            files = validate_toolkit.distributable_files(self.fixture)
+        self.assertTrue(any(".claude/skills: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertIsInstance(files, list)
+
+    def test_unreadable_directory_fails_the_audit(self):
+        if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
+            self.skipTest("directory permissions are not enforced here")
+        locked = self.fixture / "docs" / "locked"
+        locked.mkdir()
+        (locked / "note.md").write_text("x\n", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            if os.access(str(locked), os.R_OK | os.X_OK):
+                self.skipTest("directory permissions are not enforced here")
+            errors = self.errors()
+            result = self.run_cli()
+        finally:
+            locked.chmod(0o755)
+        self.assertTrue(any("docs/locked: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn(self._tmp.name, result.stdout + result.stderr)
+
+    def test_walk_error_is_reported_with_a_relative_path(self):
+        real = os.walk
+
+        def failing(top, *args, **kwargs):
+            onerror = kwargs.get("onerror")
+            if onerror is not None and Path(top) == self.fixture.resolve():
+                onerror(PermissionError(
+                    13, "Permission denied", str(self.fixture / "docs" / "gone")))
+            return real(top, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.os, "walk", failing):
+            errors = self.errors()
+        self.assertTrue(any("docs/gone: directory cannot be listed" in e
+                            for e in errors), errors)
+        self.assertFalse([e for e in errors if self._tmp.name in e], errors)
+
+    def test_fifo_is_reported_and_never_opened(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("named pipes are not supported here")
+        os.mkfifo(str(self.fixture / "docs" / "events.md"))
+        try:
+            result = self.run_cli(timeout=60)
+        except subprocess.TimeoutExpired:
+            self.fail("validator hung on a named pipe")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("docs/events.md: not a regular file", result.stdout)
+
+    def test_symlinked_skill_directory_rejected(self):
+        target = self.outside("linked/SKILL.md").parent
+        (target / "SKILL.md").write_text(
+            "---\nname: linked\ndescription: A linked skill.\n---\n\nBody.\n",
+            encoding="utf-8")
+        self.symlink(".claude/skills/linked", target)
+        errors = self.errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(".claude/skills/linked: " + self.LINK_ERROR, errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_tracked_directory_replaced_by_symlink_not_read(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.write("docs/swapdir/note.md", "Clean staged text.\n")
+        self.git_init()
+        shutil.rmtree(str(self.fixture / "docs" / "swapdir"))
+        external = self.outside("swapdir/note.md")
+        external.write_text("token " + token + "\n", encoding="utf-8")
+        self.symlink("docs/swapdir", external.parent)
+
+        opened = []
+        real_open = open
+
+        def spy(file, *args, **kwargs):
+            opened.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        structural = []
+        real_read = validate_toolkit.Validator.read
+
+        def read_spy(validator, path):
+            structural.append(str(path))
+            return real_read(validator, path)
+
+        with mock.patch("builtins.open", spy), mock.patch.object(
+                validate_toolkit.Validator, "read", read_spy):
+            errors = self.errors()
+        self.assertTrue(any("docs/swapdir: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertTrue(structural, "fixture precondition: Validator.read not called")
+        swapdir = os.path.join("docs", "swapdir")
+        self.assertFalse([p for p in opened + structural if swapdir in p],
+                         opened + structural)
+        self.assertFalse([e for e in errors if fingerprint(token) in e], errors)
+        result = self.run_cli()
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertNotIn(fingerprint(token), output)
+        self.assertNotIn(token, output)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_index_symlink_entry_rejected(self):
+        self.git_init()
+        oid = subprocess.run(
+            ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
+            input="status.md", capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
+        self.git("update-index", "--add", "--cacheinfo", "120000,%s,docs/link" % oid)
+        self.assertIn("docs/link", self.file_set().links)
+        self.assert_rejected("docs/link: " + self.LINK_ERROR)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_index_gitlink_entry_rejected(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.assertIn("vendor/sub", self.file_set().links)
+        self.assert_rejected("vendor/sub: " + self.LINK_ERROR)
+
+    GITLINK_DIR = ".claude/skills/android-select-architecture/vendor"
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_gitlink_under_a_skill_is_not_enumerated_as_distributable(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,%s" % ("2" * 40, self.GITLINK_DIR))
+        self.write(self.GITLINK_DIR + "/extra.txt", "x\n")
+        self.write(self.GITLINK_DIR + "/settings.local.json", "{}\n")
+        with scrubbed_git_environ():
+            files = validate_toolkit.distributable_files(
+                self.fixture, prune=self.file_set().links)
+        self.assertFalse([f for f in files if "/vendor/" in f], files)
+        errors = self.errors()
+        self.assertTrue(any(self.GITLINK_DIR + ": " + self.LINK_ERROR in e
+                            for e in errors), errors)
+        self.assertFalse([e for e in errors if self.GITLINK_DIR + "/" in e], errors)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_gitlink_occupying_a_skill_directory_is_reported_once_not_walked(self):
+        self.git_init()
+        sub = ".claude/skills/vendored-skill"
+        self.git("update-index", "--add", "--cacheinfo", "160000,%s,%s" % ("2" * 40, sub))
+        self.write(sub + "/SKILL.md", "---\nname: vendored-skill\n---\n")
+        self.write(sub + "/extra.txt", "x\n")
+        with scrubbed_git_environ():
+            files = validate_toolkit.distributable_files(
+                self.fixture, prune=self.file_set().links)
+        self.assertFalse([f for f in files if f.startswith(sub)], files)
+        errors = self.errors()
+        self.assertEqual(
+            len([e for e in errors if sub + ": " + self.LINK_ERROR in e]), 1, errors)
+        self.assertFalse([e for e in errors if sub + "/" in e], errors)
+
+    # Windows junctions: simulated, because these tests run on any platform.
+    def junction_dir(self):
+        (self.fixture / "docs" / "jn").mkdir()
+        (self.fixture / "docs" / "jn" / "inside.md").write_text("x\n", encoding="utf-8")
+        return str(self.fixture / "docs" / "jn")
+
+    def test_junction_helper_uses_isjunction_when_available(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            self.assertTrue(validate_toolkit.is_link_or_junction(target))
+            self.assertFalse(validate_toolkit.is_link_or_junction(
+                str(self.fixture / "docs")))
+
+    def test_junction_helper_falls_back_to_reparse_point_attribute(self):
+        target = self.junction_dir()
+        real_lstat = os.lstat
+
+        def fake_lstat(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            attributes = 0x400 if str(path) == target else 0
+            return mock.Mock(st_mode=result.st_mode, st_file_attributes=attributes)
+
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", None,
+                               create=True), \
+                mock.patch.object(validate_toolkit.os, "lstat", fake_lstat):
+            self.assertTrue(validate_toolkit.is_link_or_junction(target))
+            self.assertFalse(validate_toolkit.is_link_or_junction(
+                str(self.fixture / "docs")))
+
+    def test_junction_helper_without_any_junction_support_is_islink(self):
+        target = self.junction_dir()
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", None,
+                               create=True):
+            self.assertFalse(validate_toolkit.is_link_or_junction(target))
+
+    def test_walk_records_a_junction_and_does_not_descend(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            files, links = validate_toolkit._lexical_walk(self.fixture)
+        self.assertIn("docs/jn", links)
+        self.assertFalse([f for f in files if f.startswith("docs/jn/")], files)
+
+    def test_any_link_sees_a_junction_above_the_path(self):
+        target = self.junction_dir()
+        fake = lambda path: str(path) == target
+        with mock.patch.object(validate_toolkit.os.path, "isjunction", fake,
+                               create=True):
+            self.assertTrue(validate_toolkit._any_link(
+                self.fixture, Path(target) / "inside.md"))
+            self.assertFalse(validate_toolkit._any_link(
+                self.fixture, self.fixture / "docs" / "status.md"))
+
+    def make_worktree_named(self, name):
+        """Point self.fixture at a copy of the product files in a directory
+        called name, or skip when the filesystem refuses that name."""
+        target = Path(self._tmp.name) / name
+        try:
+            copy_publishable(target)
+        except (OSError, ValueError) as exc:
+            self.skipTest("cannot create that directory name: %s"
+                          % exc.__class__.__name__)
+        self.fixture = target
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_worktree_directory_with_carriage_return_stays_in_git_mode(self):
+        self.make_worktree_named("work\rtree")
+        self.git_init()
+        self.assertEqual(self.file_set().mode, "git")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_undecodable_worktree_path_does_not_raise(self):
+        self.make_worktree_named(os.fsdecode(b"work\xfftree"))
+        self.git_init()
+        self.assertEqual(self.file_set().mode, "git")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_link_inside_a_checked_out_gitlink_is_not_walked(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.write("vendor/sub/README.md", "x\n")
+        self.symlink("vendor/sub/inner-link", self.fixture / "README.md")
+        errors = self.errors()
+        self.assertTrue(any("vendor/sub: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_gitlink_directory_on_disk_is_not_descended_or_read(self):
+        self.git_init()
+        self.git("update-index", "--add", "--cacheinfo",
+                 "160000,%s,vendor/sub" % ("2" * 40))
+        self.write("vendor/sub/README.md", "[gone](missing-target.md)\n")
+        self.write("vendor/sub/build.gradle", "plugins {}\n")
+        opened = []
+        real_read = validate_toolkit.Validator.read
+
+        def spy(validator, path):
+            opened.append(str(path))
+            return real_read(validator, path)
+
+        with mock.patch.object(validate_toolkit.Validator, "read", spy):
+            errors = self.errors()
+        self.assertTrue(any("vendor/sub: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([p for p in opened if "vendor" in p], opened)
+        self.assertFalse([e for e in errors if "vendor/sub/" in e], errors)
+
+    def test_git_unavailable_falls_back_to_tree(self):
+        # An archive or plain directory: no .git entry, so tree mode is right.
+        self.assertFalse(os.path.lexists(self.fixture / ".git"))
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
+            self.assertEqual(self.file_set().mode, "tree")
+            self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_checkout_without_git_fails_closed(self):
+        self.git_init()
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=None):
+            file_set = self.file_set()
+            self.assertEqual(file_set.mode, "git")
+            self.assertTrue(file_set.failure)
+            errors = self.errors()
+        matching = [e for e in errors if "git is not available to inspect the checkout" in e]
+        self.assertTrue(matching, errors)
+        self.assertNotIn(self._tmp.name, " ".join(matching))
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_subdirectory_of_a_repository_uses_tree_mode(self):
+        self.git_init()
+        nested = self.fixture / "docs"
+        with scrubbed_git_environ():
+            self.assertEqual(validate_toolkit.publishable_files(nested).mode, "tree")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_replacement_ref_does_not_hide_staged_secret(self):
+        self.git_init()
+        token, line = self.stage_secret_then_restore("docs/status.md")
+        self.commit("base")
+        staged = subprocess.run(
+            ["git", "-C", str(self.fixture), "rev-parse", ":docs/status.md"],
+            capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
+        clean = subprocess.run(
+            ["git", "-C", str(self.fixture), "hash-object", "-w", "--stdin"],
+            input="clean\n", capture_output=True, text=True, check=True,
+            env=git_env()).stdout.strip()
+        self.git("replace", staged, clean)
+        self.assert_secret_reported("docs/status.md", line)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_blob_read_is_offline_and_unreplaced(self):
+        calls = []
+        real = subprocess.run
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            return real(command, *args, **kwargs)
+
+        self.git_init()
+        with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+            with scrubbed_git_environ():
+                validate_toolkit.publishable_files(self.fixture)
+            validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
+        self.assertTrue(calls)
+        for command in calls:
+            if command[-1] == "version" or "rev-parse" in command:
+                continue  # the option probe and rev-parse location discovery
+            self.assertIn("--no-lazy-fetch", command, command)
+            self.assertIn("--no-replace-objects", command, command)
+            self.assertLess(command.index("--no-lazy-fetch"), command.index("-C"))
+
+    def old_git_runner(self, calls):
+        real = subprocess.run
+
+        def old_git(command, *args, **kwargs):
+            calls.append(list(command))
+            if command[-1] == "version":
+                return subprocess.CompletedProcess(command, 129, b"", b"unknown option")
+            return real(command, *args, **kwargs)
+
+        return old_git
+
+    def with_unsupported_options(self, action):
+        calls = []
+        probe = validate_toolkit._git_supports_read_options
+        probe.cache_clear()
+        try:
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   self.old_git_runner(calls)):
+                with scrubbed_git_environ():
+                    return action(), calls
+        finally:
+            probe.cache_clear()
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_git_read_options_fail_closed_in_a_checkout(self):
+        self.git_init()
+        result, calls = self.with_unsupported_options(
+            lambda: validate_toolkit.main(["--root", str(self.fixture)]))
+        self.assertEqual(result, 1)
+        reads = [c for c in calls if c[-1] != "version" and "rev-parse" not in c]
+        self.assertEqual(reads, [], calls)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_git_read_options_report_a_redacted_error(self):
+        self.git_init()
+        file_set, _ = self.with_unsupported_options(self.file_set)
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        errors, _ = self.with_unsupported_options(self.validate)[0]
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertTrue(matching[0].startswith("[toolkit] "), matching[0])
+        self.assertNotIn("unknown option", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_only_secret_never_passes_when_options_are_unsupported(self):
+        self.git_init()
+        self.stage_secret_then_restore("docs/status.md")
+        errors, _ = self.with_unsupported_options(self.validate)[0]
+        self.assertTrue(errors)
+        result, _ = self.with_unsupported_options(
+            lambda: validate_toolkit.main(["--root", str(self.fixture)]))
+        self.assertNotEqual(result, 0)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_index_enumeration_failure_fails_closed(self):
+        self.git_init()
+        real = subprocess.run
+
+        def broken(command, *args, **kwargs):
+            if "ls-files" in command and "--stage" in command:
+                return subprocess.CompletedProcess(command, 128, b"", b"fatal: secret path")
+            return real(command, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", broken):
+            with scrubbed_git_environ():
+                errors, _ = self.validate()
+                result = validate_toolkit.main(["--root", str(self.fixture)])
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertNotIn("fatal", matching[0])
+        self.assertEqual(result, 1)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_uninspectable_checkout_fails_closed(self):
+        (self.fixture / ".git").mkdir()
+        real = subprocess.run
+
+        def refuse(command, *args, **kwargs):
+            if "--show-toplevel" in command:
+                return subprocess.CompletedProcess(
+                    command, 128, b"", b"fatal: dubious ownership in /secret/place")
+            return real(command, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", refuse):
+            with scrubbed_git_environ():
+                file_set = validate_toolkit.publishable_files(self.fixture)
+                errors, _ = self.validate()
+                result = validate_toolkit.main(["--root", str(self.fixture)])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        matching = [e for e in errors if "cannot be audited from the index" in e]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertTrue(matching[0].startswith("[toolkit] "), matching[0])
+        self.assertNotIn("dubious", matching[0])
+        self.assertNotIn("/secret/place", matching[0])
+        self.assertEqual(result, 1)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_linked_git_entry_is_rejected_without_running_git(self):
+        external = self.outside("metadata")
+        external.mkdir(parents=True)
+        self.symlink(".git", external)
+        calls = []
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            raise AssertionError("git must not run")
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+            with scrubbed_git_environ():
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        self.assertNotIn(self._tmp.name, file_set.failure)
+
+    def fake_git_location(self, directory):
+        """Plant an executable named git in directory and return its path."""
+        planted = Path(directory) / "git"
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        return str(planted)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_every_git_call_uses_the_resolved_absolute_path(self):
+        self.git_init()
+        trusted = os.path.realpath(shutil.which("git"))
+        calls = []
+        real = subprocess.run
+
+        def spy(command, *args, **kwargs):
+            calls.append(list(command))
+            return real(command, *args, **kwargs)
+
+        validate_toolkit._git_supports_read_options.cache_clear()
+        try:
+            with mock.patch.object(validate_toolkit.subprocess, "run", spy):
+                with scrubbed_git_environ():
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+                    validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
+        finally:
+            validate_toolkit._git_supports_read_options.cache_clear()
+        self.assertEqual(file_set.mode, "git")
+        self.assertGreaterEqual(len(calls), 4, calls)
+        for command in calls:
+            self.assertEqual(command[0], trusted, command)
+            self.assertTrue(os.path.isabs(command[0]), command)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_inside_the_root_is_unavailable_for_an_archive(self):
+        planted = self.fake_git_location(self.fixture / "bin")
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "tree")
+        self.assertFalse(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_inside_the_root_is_an_audit_error_in_a_checkout(self):
+        self.git_init()
+        planted = self.fake_git_location(self.fixture / "bin")
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+        self.assertNotIn(self._tmp.name, file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_alternate_index_is_refused_not_trusted(self):
+        self.git_init()
+        bogus = Path(self._tmp.name) / "alt-index"
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(bogus)}):
+            file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(file_set.mode, "git")
+        self.assertTrue(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_git_dir_is_refused_not_trusted(self):
+        self.git_init()
+        other = Path(self._tmp.name) / "other-repo"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True,
+                       capture_output=True, env=git_env())
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertTrue(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_symlink_into_the_root_is_refused(self):
+        if os.name == "nt":
+            self.skipTest("symbolic links are not portable here")
+        self.git_init()
+        real = self.fake_git_location(self.fixture / "bin")
+        os.chmod(real, 0o755)
+        outside = Path(self._tmp.name) / "path-dir"
+        outside.mkdir()
+        os.symlink(real, str(outside / "git"))
+        calls = []
+        with mock.patch.object(validate_toolkit.shutil, "which",
+                               return_value=str(outside / "git")):
+            with mock.patch.object(validate_toolkit.subprocess, "run",
+                                   lambda c, *a, **k: calls.append(c)):
+                file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(calls, [])
+        self.assertTrue(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_git_in_the_current_directory_is_refused(self):
+        self.git_init()
+        elsewhere = Path(self._tmp.name) / "elsewhere"
+        planted = self.fake_git_location(elsewhere)
+        calls = []
+        previous = os.getcwd()
+        os.chdir(str(elsewhere))
+        try:
+            with mock.patch.object(validate_toolkit.shutil, "which", return_value=planted):
+                with mock.patch.object(validate_toolkit.subprocess, "run",
+                                       lambda c, *a, **k: calls.append(c)):
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+                    blobs = validate_toolkit._read_blobs(self.fixture.resolve(), ["a" * 40])
+        finally:
+            os.chdir(previous)
+        self.assertEqual(calls, [])
+        self.assertTrue(file_set.failure)
+        self.assertEqual(blobs, {"a" * 40: None})
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_listing_paths_use_the_filesystem_decoder(self):
+        """Pathname bytes from git go through os.fsdecode, so a host whose
+        filesystem encoding is not UTF-8 opens the file git named."""
+        self.git_init()
+        oid = "a" * 40
+        listings = {
+            "--stage": b"100644 " + oid.encode() + b" 0\tcaf\xc3\xa9.md\0",
+            "--others": b"n\xc3\xa9w.md\0",
+        }
+        real = subprocess.run
+
+        def listing(command, *args, **kwargs):
+            for flag, output in listings.items():
+                if "ls-files" in command and flag in command:
+                    return subprocess.CompletedProcess(command, 0, output, b"")
+            return real(command, *args, **kwargs)
+
+        def latin1(raw):
+            return raw.decode("latin-1") if isinstance(raw, bytes) else raw
+
+        with mock.patch.object(validate_toolkit.subprocess, "run", listing):
+            with mock.patch.object(validate_toolkit.os, "fsdecode", latin1):
+                with scrubbed_git_environ():
+                    file_set = validate_toolkit.publishable_files(self.fixture)
+        self.assertEqual(file_set.paths, ["cafÃ©.md", "nÃ©w.md"])
+        self.assertIn("cafÃ©.md", file_set.index)
+
+    def test_working_copy_read_checks_real_path_components(self):
+        """The index spells a path docs/swapdir/note.md while the walk
+        recorded the link as docs/SWAPDIR. On a case-insensitive filesystem
+        both name one junction, so the guard must test the real components."""
+        external = self.outside("swap")
+        external.mkdir(parents=True)
+        (external / "note.md").write_text("outside content\n", encoding="utf-8")
+        self.symlink("docs/SWAPDIR", external)
+        real_lstat, real_islink = os.lstat, os.path.islink
+        real_open = open
+
+        def fold(path):
+            """Resolve each component case-insensitively, as Windows would."""
+            parts = Path(str(path)).parts
+            current = Path(parts[0])
+            for part in parts[1:]:
+                try:
+                    names = os.listdir(str(current))
+                except OSError:
+                    return str(path)
+                match = [n for n in names if n.casefold() == part.casefold()]
+                current = current / (match[0] if match else part)
+            return str(current)
+
+        validator = validate_toolkit.Validator(self.fixture)
+        validator.links = ["docs/SWAPDIR"]
+        with mock.patch.object(os, "lstat", lambda p, *a, **k: real_lstat(fold(p), *a, **k)):
+            with mock.patch.object(os.path, "islink", lambda p: real_islink(fold(p))):
+                with mock.patch.object(validate_toolkit, "open",
+                                       lambda p, *a, **k: real_open(fold(p), *a, **k),
+                                       create=True):
+                    data = validator.read_working_copy("docs/swapdir/note.md")
+        self.assertIsNone(data)
+        self.assertEqual(validator.errors, [])
+
+    def test_markdown_link_beneath_a_reported_link_skips_exists(self):
+        external = self.outside("linked")
+        external.mkdir(parents=True)
+        self.symlink("docs/linkdir", external)
+        self.write("docs/extra.md", "[x](linkdir/x.md)\n")
+        real_exists = Path.exists
+
+        def exists(path):
+            if "linkdir" in str(path):
+                raise PermissionError(13, "Permission denied")
+            return real_exists(path)
+
+        with mock.patch.object(Path, "exists", exists):
+            errors = self.errors()
+        self.assertTrue(any("docs/linkdir: " + self.LINK_ERROR in e for e in errors),
+                        errors)
+        self.assertFalse([e for e in errors if "docs/extra.md" in e and "broken" in e],
+                         errors)
+
+    def test_markdown_exists_failure_is_a_redacted_error(self):
+        self.write("docs/extra.md", "[x](locked-target.md)\n")
+        real_exists = Path.exists
+
+        def exists(path):
+            if path.name == "locked-target.md":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_exists(path)
+
+        with mock.patch.object(Path, "exists", exists):
+            errors = self.errors()
+        matching = [e for e in errors if e.startswith("[toolkit] docs/extra.md: ")]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertIn("cannot be checked", matching[0])
+        self.assertNotIn("locked-target", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
+    def test_plain_directory_without_git_still_uses_tree_mode(self):
+        self.assertFalse((self.fixture / ".git").exists())
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unsupported_options_in_a_plain_directory_still_use_tree_mode(self):
+        file_set, _ = self.with_unsupported_options(self.file_set)
+        self.assertEqual(file_set.mode, "tree")
+        self.assertFalse(file_set.failure)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_work_tree_path_ending_in_space_stays_in_git_mode(self):
+        spaced = Path(self._tmp.name) / "spaced "
+        try:
+            spaced.mkdir()
+        except OSError:
+            self.skipTest("filesystem refuses a trailing space")
+        if not spaced.name.endswith(" "):
+            self.skipTest("filesystem strips a trailing space")
+        (spaced / "a.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(spaced), "init", "-q"], check=True,
+                       capture_output=True, env=git_env())
+        subprocess.run(["git", "-C", str(spaced), "add", "-A"], check=True,
+                       capture_output=True, env=git_env())
+        with scrubbed_git_environ():
+            self.assertEqual(validate_toolkit.publishable_files(spaced).mode, "git")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unreadable_untracked_file_fails_with_redacted_diagnostic(self):
+        self.git_init()
+        self.write("notes.dat", "plain\n")
+        real_open = open
+
+        def refuse(path, *args, **kwargs):
+            if str(path).endswith("notes.dat"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit, "open", refuse, create=True):
+            errors = self.errors()
+        matching = [e for e in errors if e.startswith("[toolkit] notes.dat: ")]
+        self.assertEqual(len(matching), 1, errors)
+        self.assertIn("working copy cannot be read", matching[0])
+        self.assertIn("(read:", matching[0])
+        self.assertNotIn(self._tmp.name, matching[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_unreadable_untracked_file_chmod(self):
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            self.skipTest("file modes are not enforced here")
+        self.git_init()
+        self.write("notes.dat", "plain\n")
+        path = self.fixture / "notes.dat"
+        path.chmod(0)
+        try:
+            result = self.run_cli()
+        finally:
+            path.chmod(0o600)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("notes.dat: working copy cannot be read", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_absent_working_copy_is_not_a_read_failure(self):
+        self.git_init()
+        (self.fixture / "docs/status.md").unlink()
+        self.assertFalse([e for e in self.errors() if "cannot be read" in e])
+
+    # secret scanner
+    def append_line(self, relative, text):
+        """Append text as a new last line and return its line number."""
+        path = self.fixture / relative
+        original = path.read_text(encoding="utf-8")
+        separator = "\n" if original and not original.endswith(("\n", "\r")) else ""
+        path.write_text(original + separator + text + "\n", encoding="utf-8")
+        return len(original.splitlines()) + 1
+
+    def test_append_line_separates_an_unterminated_last_line(self):
+        for original, expected, number in [("only", "only\nnext\n", 2),
+                                           ("a\nb", "a\nb\nnext\n", 3),
+                                           ("a\n", "a\nnext\n", 2),
+                                           ("", "next\n", 1)]:
+            with self.subTest(original=original):
+                self.write("docs/appended.md", original)
+                self.assertEqual(self.append_line("docs/appended.md", "next"), number)
+                self.assertEqual(
+                    (self.fixture / "docs/appended.md").read_text(encoding="utf-8"),
+                    expected)
+
+    def test_secret_patterns_detected(self):
+        for target in ["docs/architecture.md", SKILL_REF]:
+            for rule, value in fake_secrets():
+                with self.subTest(file=target, rule=rule, value=value[:8]):
+                    path = self.fixture / target
+                    original = path.read_text(encoding="utf-8")
+                    try:
+                        line = self.append_line(target, "Example: " + value)
+                        errors = self.errors()
+                        expected = "%s: line %d: " % (target, line)
+                        self.assertTrue(
+                            any(expected in e and "(%s, fingerprint " % rule in e
+                                for e in errors),
+                            "expected %r with %s, got: %r" % (expected, rule, errors))
+                    finally:
+                        path.write_text(original, encoding="utf-8")
+
+    def test_secret_value_is_not_printed(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(fingerprint(token), result.stdout)
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertNotIn(token[4:20], result.stdout + result.stderr)
+
+    def test_placeholders_are_not_secrets(self):
+        self.append("docs/architecture.md",
+                    '\npassword = "<your-password>"\n'
+                    'api_key: "${KEY}"\n'
+                    'client_secret = "%CLIENT_SECRET%"\n'
+                    'access_token: "{{ token }}"\n'
+                    "Keep the password and the token out of the repository.\n")
+        self.assertEqual(self.errors(), [])
+
+    def assert_assignment(self, text, expect):
+        """Append text as a new line and check whether secret-assignment is
+        reported for that line."""
+        number = self.append_line("docs/architecture.md", text)
+        errors = self.errors()
+        found = any("line %d: " % number in e
+                    and "(secret-assignment, fingerprint " in e for e in errors)
+        self.assertEqual(found, expect, "%r -> %r" % (text, errors))
+
+    def test_unquoted_yaml_credential_detected(self):
+        self.assert_assignment("api" + "_key: " + "Zq8" + "fT3" + "vLm9x", True)
+        self.assert_assignment("client" + "_secret: " + "Zq8" + "fT3" + "vLm9x", True)
+
+    def test_unquoted_properties_credential_detected(self):
+        self.assert_assignment("db.pass" + "word=" + "Zq8" + "fT3" + "vLm9x", True)
+        self.assert_assignment("store" + "Password = " + "Zq8" + "fT3" + "vLm9x", True)
+
+    def test_prefixed_credential_key_detected(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        for text in ["DB_PASS" + "WORD=" + value,
+                     "db.pass" + "word: " + value,
+                     "aws-sec" + "ret: " + value,
+                     "My.Db_Pass" + "word = " + '"' + value + '"']:
+            with self.subTest(text=text):
+                self.assert_assignment(text, True)
+
+    def test_credential_name_inside_longer_identifier_is_ignored(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        self.assert_assignment("pass" + "word_hint_label = " + '"' + value + '"', False)
+        self.assert_assignment("pass" + "word_hint_label: " + value, False)
+        self.assert_assignment("my_api" + "_keyring = " + value, False)
+        self.assert_assignment("pass" + "word_hint = " + value, False)
+        self.assert_assignment("sec" + "retary: " + value, False)
+        self.assert_assignment("token" + "izer: " + value, False)
+        self.assert_assignment("db_sec" + "ret_name: " + value, False)
+        self.assert_assignment("show" + "Secret: " + value, False)
+        self.assert_assignment("is" + "Secret" + "Visible: " + value, False)
+
+    def test_assignment_requires_matching_quotes(self):
+        value = "Zq8" + "fT3" + "vLm9x"
+        self.assert_assignment("pass" + "word = " + '"' + value + "'", False)
+        self.assert_assignment("pass" + "word = " + "'" + value + '"', False)
+        self.assert_assignment("pass" + "word = " + "'" + value + "'", True)
+
+    def test_quoted_value_may_contain_the_other_quote_character(self):
+        head, tail = "Zq8" + "fT3", "vLm9x"
+        for text in ["pass" + "word = '" + head + '"' + tail + "'",
+                     "pass" + "word = \"" + head + "'" + tail + '"',
+                     "pass" + "word: '" + head + '"' + tail + "'",
+                     "api" + "_key \"" + head + "'" + tail + '"']:
+            with self.subTest(text=text):
+                self.assert_assignment(text, True)
+
+    def test_quoted_value_with_the_other_quote_still_needs_length(self):
+        self.assert_assignment("pass" + "word = 'a\"b'", False)
+
+    def test_unquoted_placeholders_are_not_secrets(self):
+        for text in ["pass" + "word: <your-password>",
+                     "api" + "_key=${API_KEY}",
+                     "client" + "_secret: %CLIENT_SECRET%",
+                     "pass" + "word=",
+                     "pass" + "word: ",
+                     "pass" + "word: your-password-here",
+                     "api" + "_key: example-value-123",
+                     "pass" + "word = changeme123",
+                     "pass" + "word = System.getenv(" + '"X")',
+                     "pass" + "word: short"]:
+            with self.subTest(text=text):
+                self.assert_assignment(text, False)
+
+    PLACEHOLDER_WORDS = ["sample", "your", "example", "changeme", "placeholder",
+                         "dummy", "redacted", "xxxx"]
+
+    def test_values_that_only_start_with_a_placeholder_word_are_reported(self):
+        for word in self.PLACEHOLDER_WORDS:
+            tail = "-x9Q7z2Lm"  # synthetic, mixes letters and digits
+            for text in ["pass" + "word = " + '"' + word + tail + '"',
+                         "pass" + "word: " + word + tail]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, True)
+
+    def test_quoted_value_with_delimiter_after_a_placeholder_word_is_reported(self):
+        for value in ["example;x9Q7z2Lm", "example,x9Q7z2Lm", "redacted#x9Q7z2Lm",
+                      "your-password;x9Q7z2Lm"]:
+            for text in ["pass" + "word = " + '"' + value + '"',
+                         "pass" + "word: " + "'" + value + "'"]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, True)
+
+    def test_whole_placeholder_forms_are_not_secrets(self):
+        for value in ["your-password-here", "your_api_key_here", "changeme",
+                      "change-me", "changeme123", "example", "example-value-123",
+                      "sample-token", "dummy_value", "placeholder", "redacted",
+                      "xxxxxxxx", "XXXX-XXXX", "********", "<token-goes-here>",
+                      "${SECRET_VALUE}", "{secret_value}", "%SECRET_VALUE%",
+                      "$SECRET_VALUE"]:
+            for text in ["pass" + "word = " + '"' + value + '"',
+                         "pass" + "word: " + value]:
+                with self.subTest(text=text):
+                    self.assert_assignment(text, False)
+
+    def test_non_utf8_file_is_warned_not_failed(self):
+        (self.fixture / "docs" / "diagram.bin").write_bytes(b"\xff\xfe\x00\x81binary")
+        errors, warnings = self.validate()
+        self.assertEqual(errors, [])
+        self.assertTrue(any(w.startswith("[toolkit] docs/diagram.bin: not scanned for secrets")
+                            for w in warnings), warnings)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_inherited_git_dir_does_not_redirect_direct_validate_calls(self):
+        other = Path(self._tmp.name) / "other-repo"
+        other.mkdir()
+        (other / ".env").write_text("X=1\n", encoding="utf-8")
+        for args in (["init", "-q", "--object-format=sha1"], ["add", ".env"]):
+            subprocess.run(["git", "-C", str(other)] + args, check=True,
+                           capture_output=True, env=git_env())
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            errors, _warnings = self.validate()
+            allowed = self.validate(allowlist={})[0]
+        self.assertEqual(errors, [])
+        self.assertEqual(allowed, [])
+
+    # allowlist
+    def test_allowlist_suppresses_exact_finding(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        self.assertEqual(self.validate(allowlist=allow)[0], [])
+
+    def test_allowlist_does_not_cover_another_file(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        self.append_line("docs/status.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/status.md: line", errors[0])
+
+    def test_allowlist_does_not_cover_another_rule_on_the_same_line(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        key_id = "AK" + "IA" + "Q" * 16
+        self.append_line("docs/architecture.md", token + " " + key_id)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("(secret-aws-key-id, fingerprint %s)" % fingerprint(key_id), errors[0])
+
+    def test_allowlist_does_not_cover_changed_text(self):
+        old = "gh" + "p_" + "A1b2" * 9
+        new = "gh" + "p_" + "C3d4" * 9
+        self.append_line("docs/architecture.md", "token " + new)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(old)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertTrue(any(fingerprint(new) in e for e in errors), errors)
+        self.assertTrue(any("stale allowlist entry" in e for e in errors), errors)
+
+    def test_allowlist_rejects_non_secret_rule(self):
+        self.write(".env", "x\n")
+        allow = {(".env", "private-path", ""): "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertTrue(any("private-only path" in e for e in errors), errors)
+        self.assertTrue(any("allowlist only covers secret-* rules" in e for e in errors),
+                        errors)
+
+    def test_allowlist_entry_is_consumed_once(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        second = self.append_line("docs/architecture.md", "again " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("line %d: " % second, errors[0])
+
+    def test_same_line_duplicate_secret_needs_one_allowlist_entry_each(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "twice %s and %s" % (token, token))
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(fingerprint(token), errors[0])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_same_line_duplicate_secret_reported_per_occurrence_across_copies(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/status.md", "twice %s and %s" % (token, token))
+        self.git("add", "docs/status.md")
+        self.append("docs/status.md", "More text.\n")
+        errors = self.errors()
+        self.assertEqual(len(errors), 2, errors)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_shifted_line_between_staged_and_working_copy_is_one_finding(self):
+        self.git_init()
+        token = "gh" + "p_" + "A1b2" * 9
+        staged_line = self.append_line("docs/status.md", "token " + token)
+        self.git("add", "docs/status.md")
+        path = self.fixture / "docs/status.md"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines.insert(staged_line - 1, "An inserted line.")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        allow = {("docs/status.md", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(errors, [])
+        errors = self.validate(allowlist={})[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("line %d: " % staged_line, errors[0])
+
+    def test_allowlist_reason_must_be_a_nonblank_string(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        for reason in (False, None, 0, 1, True, ["x"]):
+            with self.subTest(reason=reason):
+                allow = {("docs/architecture.md", "secret-github-token",
+                          fingerprint(token)): reason}
+                errors = self.validate(allowlist=allow)[0]
+                self.assertTrue(any("likely GitHub token" in e for e in errors), errors)
+                self.assertTrue(any("allowlist entry has no reason" in e for e in errors),
+                                errors)
+
+    def test_stale_allowlist_entry_rejected(self):
+        allow = {("docs/architecture.md", "secret-github-token", "0" * 12):
+                 "no longer present"}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("docs/architecture.md: stale allowlist entry", errors[0])
+
+    def test_allowlist_entry_without_reason_rejected(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.append_line("docs/architecture.md", "token " + token)
+        allow = {("docs/architecture.md", "secret-github-token", fingerprint(token)): " "}
+        errors = self.validate(allowlist=allow)[0]
+        self.assertTrue(any("allowlist entry has no reason" in e for e in errors), errors)
+
+    def test_shipped_allowlist_is_empty(self):
+        self.assertEqual(validate_toolkit.BOUNDARY_ALLOWLIST, {})
+
+    # distributable set
+    def test_distributable_set_is_exactly_product_assets(self):
+        files = validate_toolkit.distributable_files(ROOT)
+        self.assertEqual(sorted(files), sorted([
+            SKILL, SKILL_REF, AGENT, "templates/consumer-claude-guidance.md"]))
+        for relative in files:
+            self.assertFalse(relative.startswith(("docs/", "scripts/")), relative)
+            self.assertNotIn(relative, ("CLAUDE.md", ".gitignore"))
+
+    PYCACHE = ".claude/skills/android-select-architecture/__pycache__/cache.pyc"
+    NOT_PUBLISHABLE = (": would be copied with the asset but is not in the "
+                       "publishable file set (distributable")
+
+    def test_extra_template_is_not_distributable(self):
+        self.write("templates/notes.md", "# Notes\n")
+        self.assertNotIn("templates/notes.md",
+                         validate_toolkit.distributable_files(self.fixture))
+        self.assertEqual(self.errors(), [])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_ignored_pycache_in_skill_dir_rejected(self):
+        self.git_init()
+        path = self.fixture / self.PYCACHE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\x00")
+        self.assertNotIn(self.PYCACHE, self.file_set().paths)
+        self.assert_rejected(self.PYCACHE + self.NOT_PUBLISHABLE)
+
+    def test_pycache_in_skill_dir_rejected_in_tree_mode(self):
+        path = self.fixture / self.PYCACHE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"\x00")
+        self.assertEqual(self.file_set().mode, "tree")
+        # Tree mode now audits caches, so the file is publishable and is
+        # rejected as an unlinked supporting file instead.
+        self.assertIn(self.PYCACHE, self.file_set().paths)
+        self.assert_rejected(self.PYCACHE + ": supporting file is not linked")
+
+    def test_tree_mode_audits_cache_directories(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.write("docs/__pycache__/.env", "X=1\n")
+        self.write("docs/__pycache__/notes.txt", "token " + token + "\n")
+        self.assertEqual(self.file_set().mode, "tree")
+        self.assertIn("docs/__pycache__/.env", self.file_set().paths)
+        self.assert_rejected("docs/__pycache__/.env: private-only path (private-path")
+        self.assert_rejected("docs/__pycache__/notes.txt: line 1: likely ")
+
+    def test_maintainer_file_in_skill_dir_rejected(self):
+        shutil.copy2(str(self.fixture / "CLAUDE.md"),
+                     str(self.fixture / ".claude/skills/android-select-architecture/CLAUDE.md"))
+        self.assert_rejected(".claude/skills/android-select-architecture/CLAUDE.md: "
+                             "maintainer-only or private file in a distributable asset "
+                             "(distributable")
+
+    def test_non_markdown_in_agents_dir_rejected(self):
+        for relative in [".claude/agents/notes.txt", ".claude/agents/extra/helper.md"]:
+            with self.subTest(path=relative):
+                self.write(relative, "x\n")
+                try:
+                    self.assert_rejected(relative + ": .claude/agents/ holds only "
+                                         "Markdown agent files (distributable")
+                finally:
+                    (self.fixture / relative).unlink()
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_non_markdown_agent_file_deleted_on_disk_rejected(self):
+        relative = ".claude/agents/notes.txt"
+        self.git_init()
+        self.write(relative, "x\n")
+        self.git("add", relative)
+        (self.fixture / relative).unlink()
+        self.assertIn(relative, self.file_set().paths)
+        self.assert_rejected(relative + ": .claude/agents/ holds only "
+                             "Markdown agent files (distributable")
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_staged_maintainer_file_in_skill_dir_deleted_on_disk_rejected(self):
+        relative = ".claude/skills/android-select-architecture/CLAUDE.md"
+        self.git_init()
+        shutil.copy2(str(self.fixture / "CLAUDE.md"), str(self.fixture / relative))
+        self.git("add", relative)
+        (self.fixture / relative).unlink()
+        self.assert_rejected(relative + ": maintainer-only or private file in a "
+                             "distributable asset (distributable")
+
+    # independence from private configuration
+    def test_runs_without_private_config(self):
+        with tempfile.TemporaryDirectory(prefix="toolkit-home-") as home, \
+                tempfile.TemporaryDirectory(prefix="toolkit-cwd-") as cwd:
+            env = {"PATH": os.environ.get("PATH", ""), "HOME": home, "USERPROFILE": home}
+            if os.name == "nt":
+                env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
+            result = self.run_cli(cwd=cwd, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("file set: tree", result.stdout)
+
+    def test_validator_reads_no_environment_and_opens_no_network(self):
+        source = (SCRIPTS / "validate_toolkit.py").read_text(encoding="utf-8")
+        self.assertEqual(environment_or_network_uses(source), [])
+
+    def test_environment_and_network_audit_detects_violations(self):
+        bad = ("import os\nimport socket\nfrom urllib.request import urlopen\n"
+               "from os import getenv\nx = os.environ['A']\ny = os.getenv('B')\n")
+        self.assertEqual(len(environment_or_network_uses(bad)), 5)
+
+    def test_environment_and_network_audit_sees_aliases_and_members(self):
+        self.assertEqual(
+            environment_or_network_uses("from urllib import request\n"),
+            ["import urllib.request"])
+        aliased = ("import os as operating_system\n"
+                   "value = operating_system.getenv('C')\n")
+        self.assertEqual(environment_or_network_uses(aliased), ["os.getenv"])
+        self.assertEqual(
+            environment_or_network_uses("from urllib import parse\nimport os.path\n"),
+            [])
+
+    # public dependency audit
+    def test_scripts_import_only_stdlib(self):
+        siblings = {p.stem for p in SCRIPTS.glob("*.py")}
+        for script in sorted(SCRIPTS.glob("*.py")):
+            for name in absolute_imports(script.read_text(encoding="utf-8")):
+                with self.subTest(script=script.name, module=name):
+                    self.assertTrue(name == "__future__" or name in siblings
+                                    or module_is_stdlib(name),
+                                    "%s imports non-standard module %s" % (script.name, name))
+
+    def test_stdlib_audit_detects_non_stdlib_modules(self):
+        self.assertTrue(module_is_stdlib("json"))
+        self.assertTrue(module_is_stdlib("sys"))
+        self.assertTrue(module_is_stdlib("unicodedata"))
+        self.assertFalse(module_is_stdlib("validate_toolkit"))
+        self.assertFalse(module_is_stdlib("no_such_module_for_toolkit_audit"))
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_ignored_file_in_skill_dir_rejected(self):
+        self.git_init()
+        relative = ".claude/skills/android-select-architecture/references/cache.pyc"
+        (self.fixture / relative).write_bytes(b"\x00")
+        self.assertNotIn(relative, self.file_set().paths)
+        self.assert_rejected(relative + ": would be copied with the asset but is not "
+                             "in the publishable file set (distributable")
 
 
 if __name__ == "__main__":
