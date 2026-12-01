@@ -2328,6 +2328,21 @@ class MarketplaceCase(FixtureBase):
         self.write(MARKETPLACE, text)
         self.assert_tag("toolkit", "JSON constant NaN is not allowed")
 
+    def test_entry_description_must_be_nonblank_string(self):
+        for value in (None, {}, 5, "  "):
+            with self.subTest(value=value):
+                self.set_entry(description=value)
+                self.assert_tag(
+                    "toolkit",
+                    "plugin entry 'description' must be a nonblank string")
+
+    def test_top_level_description_must_be_nonblank_string(self):
+        for value in (None, {}):
+            with self.subTest(value=value):
+                self.set_marketplace(description=value)
+                self.assert_tag("toolkit",
+                                "'description' must be a nonblank string")
+
     def test_missing_name(self):
         self.set_marketplace(name=DROP)
         self.assert_tag("claude", "'name' is required")
