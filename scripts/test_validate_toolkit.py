@@ -476,6 +476,42 @@ class FixtureCase(FixtureBase):
         self.edit(SKILL, "description: ", "description: " + "word " * 320)
         self.assert_rejected("the skill listing truncates at 1536")
 
+    def test_skill_missing_name(self):
+        path = self.fixture / SKILL
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        path.write_text("".join(l for l in lines if not l.startswith("name:")),
+                        encoding="utf-8")
+        self.assert_rejected("'name' is required by this toolkit")
+
+    def test_skill_name_not_lowercase(self):
+        self.edit(SKILL, "name: android-select-architecture",
+                  "name: android--select-architecture")
+        self.assert_rejected("'name' must be lowercase letters, digits and single hyphens")
+
+    def test_duplicate_skill_name_rejected(self):
+        """Two skills cannot share a name because a skill name must equal its
+        directory name."""
+        self.write(".claude/skills/android-other/SKILL.md",
+                   "---\nname: android-select-architecture\n"
+                   "description: A second skill.\n---\n\nBody.\n")
+        self.assert_rejected("does not match directory 'android-other'")
+
+    def test_skill_name_over_agent_skills_limit(self):
+        self.edit(SKILL, "name: android-select-architecture", "name: " + "a" * 65)
+        self.assert_rejected("the Agent Skills specification allows at most 64")
+
+    def test_skill_description_over_agent_skills_limit(self):
+        self.edit(SKILL, "description: ", "description: " + "word " * 220)
+        self.assert_rejected("the Agent Skills specification allows at most 1024")
+        self.assertFalse(any("the skill listing truncates" in e for e in self.errors()))
+
+    def test_real_skill_within_agent_skills_limits(self):
+        text = (Path(ROOT) / SKILL).read_text(encoding="utf-8")
+        fm_lines, _ = validate_toolkit.split_frontmatter(text)
+        data = validate_toolkit.parse_simple_yaml(fm_lines)
+        self.assertLessEqual(len(data["name"]), 64)
+        self.assertLessEqual(len(data["description"]), 1024)
+
     # source tags
     def test_convention_findings_are_tagged_toolkit(self):
         self.edit(SKILL, "name: android-select-architecture", "name: android-architecture")
