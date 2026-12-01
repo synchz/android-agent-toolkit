@@ -135,6 +135,14 @@ class CheckTests(unittest.TestCase):
             code, _, _ = run_main()
         self.assertEqual(code, 3)
 
+    def test_undecodable_output_exits_3(self):
+        exc = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        with mock.patch.object(cc.shutil, "which", return_value="/x/claude"), \
+                mock.patch.object(cc.subprocess, "run", side_effect=exc):
+            code, out, err = run_main()
+        self.assertEqual(code, 3)
+        self.assertIn("decode", out + err)
+
     def test_usage_error_exits_2(self):
         code, _, _ = run_main(["--no-such-flag"])
         self.assertEqual(code, 2)
