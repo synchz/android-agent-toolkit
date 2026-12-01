@@ -1195,8 +1195,8 @@ class BoundaryCase(FixtureBase):
             validate_toolkit._read_blobs(self.fixture.resolve(), ["0" * 40])
         self.assertTrue(calls)
         for command in calls:
-            if command[-1] == "version" or "--show-toplevel" in command:
-                continue  # the option probe and worktree-root discovery
+            if command[-1] == "version" or "rev-parse" in command:
+                continue  # the option probe and rev-parse location discovery
             self.assertIn("--no-lazy-fetch", command, command)
             self.assertIn("--no-replace-objects", command, command)
             self.assertLess(command.index("--no-lazy-fetch"), command.index("-C"))
@@ -1230,7 +1230,7 @@ class BoundaryCase(FixtureBase):
         result, calls = self.with_unsupported_options(
             lambda: validate_toolkit.main(["--root", str(self.fixture)]))
         self.assertEqual(result, 1)
-        reads = [c for c in calls if c[-1] != "version" and "--show-toplevel" not in c]
+        reads = [c for c in calls if c[-1] != "version" and "rev-parse" not in c]
         self.assertEqual(reads, [], calls)
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
