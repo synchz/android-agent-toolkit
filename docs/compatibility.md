@@ -113,8 +113,9 @@ were listed as read from their original folders.
 
 ## Packaging recommendation for F01.04 and F01.05
 
-This is a recommendation, not a decision. It follows decisions C01, C02, C16
-and C20 in the decision log.
+The repository-root plugin layout is accepted for now (maintainer review
+decision, 2026-12-01). The rest of this section is a recommendation. It
+follows decisions C01, C02, C16 and C20 in the decision log.
 
 1. Keep `.claude/skills/` and `.claude/agents/` as the canonical location.
    Never keep two copies of an asset.
@@ -124,8 +125,11 @@ and C20 in the decision log.
    with `--plugin-dir` and from a local marketplace on 2.1.332 (Observed). The
    agents list must name files, so each new agent needs an entry.
 3. Include `name`, `version`, `description`, `author` and `license`. Adding
-   `author` avoids the `--strict` failure. Check this by running
-   `claude plugin validate --strict` when the manifest exists.
+   `author` should address the "No author information provided" warning seen
+   in the scratch copy (that warning text is observed output). F01.04 must
+   run `claude plugin validate . --strict` from the actual repository root,
+   not only a scratch copy, require exit 0, and record the actual result
+   before closing F01.04.
 4. Ship no hooks, MCP servers or commands in E01.
 5. Keep manual copy as the second install path (C02).
 6. If a later check shows the nested paths fail on another version, the
@@ -140,11 +144,18 @@ Consequences to settle in F01.04 and F01.05:
   [templates/consumer-claude-guidance.md](../templates/consumer-claude-guidance.md)
   would need to cover both.
 - **Shadowing.** A consumer's project-level copy shadows the plugin agent.
-- **Repository root as plugin root.** A plugin install copies the plugin
-  directory to the cache, which here would include `docs/` and `scripts/`.
-  Weigh this against [repository-boundaries.md](repository-boundaries.md)
-  before choosing the root. This page does not decide it. The test used
-  copies that held only the two assets, not the repository root.
+- **Repository root as plugin root.** The repository-root layout is accepted
+  for now (maintainer review decision, 2026-12-01). A plugin install copies
+  the plugin root into the cache, so the public `docs/` and `scripts/` are
+  cached with it. A dedicated plugin source directory stays an option later.
+  The test copies held only the two assets, not the repository root.
+- **`CLAUDE.md` at the plugin root.** The plugins reference
+  (https://code.claude.com/docs/en/plugins-reference, read 2026-12-01) says
+  "A `CLAUDE.md` at the plugin root isn't loaded as context, and `claude
+  plugin validate` warns when it finds one." The repository root has a
+  `CLAUDE.md` and the scratch fixture did not, so the strict run in F01.04
+  may report this warning. F01.04 has to resolve it and record the result.
+  Evidence level: Documented, not observed.
 - **Preload.** Run case P3 before telling users the agent's preload works as a
   plugin.
 - **Validation.** Do not rely on `claude plugin validate` for frontmatter.
