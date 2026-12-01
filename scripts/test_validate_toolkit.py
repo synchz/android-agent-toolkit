@@ -2078,6 +2078,51 @@ class PluginManifestCase(FixtureBase):
         self.write(MANIFEST, "{not json")
         self.assert_rejected("[claude] " + MANIFEST + ": not valid JSON")
 
+    def raw_manifest(self):
+        return (self.fixture / MANIFEST).read_text(encoding="utf-8")
+
+    def test_nul_in_skills_path(self):
+        self.set_manifest(skills="./.claude/skills/\x00")
+        self.assert_rejected("'skills' path contains a null character")
+
+    def test_nul_in_agents_entry(self):
+        self.set_manifest(agents=["./.claude/agents/\x00.md"])
+        self.assert_rejected("'agents' path contains a null character")
+
+    def assert_toolkit_json_error(self, fragment):
+        self.assert_rejected("[toolkit] " + MANIFEST + ": " + fragment)
+        self.assertFalse(any("[claude]" in e for e in self.errors() if fragment in e))
+
+    def test_duplicate_skills_key(self):
+        text = self.raw_manifest().replace(
+            '"skills":', '"skills": "./x/",\n  "skills":', 1)
+        self.assertIn('"skills": "./x/"', text)
+        self.write(MANIFEST, text)
+        self.assert_toolkit_json_error("duplicate JSON object key")
+
+    def test_duplicate_agents_key(self):
+        text = self.raw_manifest().replace(
+            '"agents":', '"agents": [],\n  "agents":', 1)
+        self.assertIn('"agents": [],', text)
+        self.write(MANIFEST, text)
+        self.assert_toolkit_json_error("duplicate JSON object key")
+
+    def test_duplicate_nested_author_name_key(self):
+        text = json.dumps(self.manifest(), indent=2)
+        text = text.replace('"author": {', '"author": {\n    "name": "dup",', 1)
+        self.write(MANIFEST, text + "\n")
+        self.assert_toolkit_json_error("duplicate JSON object key")
+
+    def test_nan_constant(self):
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                self.fresh_fixture()
+                text = self.raw_manifest().replace(
+                    '"version":', '"version": %s, "x":' % constant, 1)
+                self.write(MANIFEST, text)
+                self.assert_toolkit_json_error(
+                    "JSON constant %s is not allowed" % constant)
+
     def test_non_object(self):
         self.write(MANIFEST, "[]\n")
         self.assert_rejected("[claude] " + MANIFEST + ": must be a JSON object")
