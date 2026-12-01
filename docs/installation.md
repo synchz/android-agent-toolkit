@@ -53,9 +53,15 @@ Removal for the plugin path:
 
 ```bash
 claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
-claude plugin marketplace remove android-agent-toolkit
+claude plugin marketplace remove android-agent-toolkit --scope local
 claude plugin list
 ```
+
+Documented: without `--scope`, `marketplace remove` removes the
+marketplace from every settings scope, so keep `--scope local` if you also
+added it at user or project scope. The recorded runs used the command
+without `--scope`, in a workspace where only the local scope declared it;
+the `--scope local` form was not run.
 
 Leftovers, as observed after these commands:
 
