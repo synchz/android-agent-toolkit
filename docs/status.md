@@ -47,8 +47,11 @@ Compatibility findings and the packaging recommendation are in
    to a decision, delegation to the agent with its preloaded skill and output
    contract, and a case that should not get five modules. It generates no
    Android code.
-3. Installation into a consumer repository, by local plugin install or manual
-   copy, following [installation.md](installation.md), then discovery there.
+3. Install the toolkit in a real Android consumer repository, by the local
+   plugin path or by manual copy, following [installation.md](installation.md),
+   and check discovery there. Local plugin discovery in an empty workspace has
+   been observed. Manual-copy discovery has not been run, and neither has
+   discovery in a real Android app.
 4. A full run of the skill in the consumer repository, with Gradle results.
 
 ## Open decisions

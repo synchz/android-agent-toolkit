@@ -26,8 +26,13 @@ Install one way only. If the app also has
 `.claude/agents/android-architect.md`, that project copy shadows the plugin
 agent.
 
-These files are owned by the toolkit. Do not edit them here; change them
-upstream and reinstall, so the recorded revision stays true.
+Manual copy: the copied files are owned by the toolkit. Do not edit them
+here; change them upstream and copy them again, so the recorded revision
+stays true.
+
+Local plugin: treat the toolkit clone as a versioned dependency at the
+recorded revision. Do not edit it casually; change the toolkit upstream and
+move the clone to the new revision deliberately.
 
 ### Working rules
 

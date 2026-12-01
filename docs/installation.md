@@ -43,7 +43,10 @@ To confirm discovery, open Claude Code in `$APP` and ask which skills and
 subagent types are available. Expect the two namespaced names above.
 
 Observed: in a new empty workspace on Claude Code 2.1.332, both namespaced
-names were discovered after this install. Neither was invoked. See
+names were discovered after this install. Neither was invoked. Those runs,
+and the package audit in the same record, used toolkit revision `db11ee5`;
+later revisions were not installed or audited, and the plugin and
+marketplace manifests have not changed since. See
 [verification/plugin-distribution.md](verification/plugin-distribution.md).
 
 A remote marketplace from GitHub (`owner/repo`) was not run and is not
@@ -63,7 +66,8 @@ added it at user or project scope. The recorded runs used the command
 without `--scope`, in a workspace where only the local scope declared it;
 the `--scope local` form was not run.
 
-Leftovers, as observed after these commands:
+Leftovers observed after the recorded uninstall and marketplace removal runs
+(which removed the marketplace without `--scope`):
 
 - The cached copy of the plugin stays, marked as orphaned, under the Claude
   plugins cache, by default `~/.claude/plugins/cache/android-agent-toolkit/`.

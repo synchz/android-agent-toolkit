@@ -9,8 +9,11 @@ nothing was done.
 
 - Claude Code 2.1.332, Linux, 2 December 2026 (IST).
 - Toolkit revision `db11ee5`, the commit "feat: add a local marketplace for
-  the repository-root plugin". Every run below used that revision. This
-  record is in a later, docs-only commit.
+  the repository-root plugin". Every run below used that revision. The
+  consumer install and the package audit below were run at `db11ee5` only.
+  Later revisions of this branch were not installed or package-audited.
+  `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` have
+  not changed since `db11ee5`.
 
 ## Layout chosen
 
