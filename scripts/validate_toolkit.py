@@ -42,7 +42,8 @@ Toolkit conventions checked (stricter than Claude Code):
       only known keys (hooks, mcpServers, commands, engines and network are
       refused); paths stay inside the root, have no '..', and exist; both
       'skills' and 'agents' are required: 'skills' is ./.claude/skills/ and
-      'agents' lists every .claude/agents/*.md once
+      'agents' lists every .claude/agents/*.md once; the manifest has no
+      duplicate object keys and no NaN/Infinity constants
     - one canonical copy: no top-level skills/ or agents/ directory and no
       SKILL.md outside .claude/skills/<name>/
     - no CLAUDE.md at the plugin root (it is not loaded); maintainer
@@ -235,6 +236,10 @@ def _unquote(value):
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     return value
+
+
+class _ManifestJsonError(Exception):
+    """A plugin manifest JSON problem that is a toolkit convention."""
 
 
 def _field_label(key):
@@ -1093,6 +1098,9 @@ class Validator:
         if ".." in value.replace("\\", "/").split("/"):
             self.error(manifest, "'%s' path must not contain '..'" % key)
             return None
+        if "\x00" in value:
+            self.error(manifest, "'%s' path contains a null character" % key)
+            return None
         path = Path(os.path.normpath(str(self.root / value)))
         if not _inside(path, self.root) or path == self.root:
             self.error(manifest, "'%s' path leaves the repository" % key)
@@ -1109,8 +1117,25 @@ class Validator:
         text = self.read(manifest)
         if text is None:
             return
+        def reject_duplicates(pairs):
+            seen = set()
+            for key, _ in pairs:
+                if key in seen:
+                    raise _ManifestJsonError(
+                        "duplicate JSON object key %s" % _field_label(key))
+                seen.add(key)
+            return dict(pairs)
+
+        def reject_constant(constant):
+            raise _ManifestJsonError(
+                "JSON constant %s is not allowed" % constant)
+
         try:
-            data = json.loads(text)
+            data = json.loads(text, object_pairs_hook=reject_duplicates,
+                              parse_constant=reject_constant)
+        except _ManifestJsonError as problem:
+            self.error(manifest, str(problem))
+            return
         except ValueError:
             self.error(manifest, "not valid JSON", CLAUDE)
             return
