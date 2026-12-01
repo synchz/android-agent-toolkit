@@ -68,6 +68,9 @@ def main(argv=None):
     except OSError as exc:
         print(f"could not run claude: {exc}")
         return 3
+    except UnicodeError as exc:
+        print(f"could not decode the output of claude --version: {exc}")
+        return 3
 
     if result.returncode != 0:
         print(f"claude --version exited with status {result.returncode}")
