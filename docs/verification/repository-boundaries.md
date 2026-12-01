@@ -9,9 +9,32 @@ check, and the boundaries document.
 were run. No Claude Code session discovered or invoked anything, and no
 Android project was built.
 
-## Latest full run: 243bb51
+## Latest full run: c9ea87b (Python 3.11 minimum)
 
-This is the current result. It was run after the second architect re-review and two more automated review passes.
+The supported Python minimum is now 3.11. This change touched docs and
+docstrings only; no code path changed.
+
+| Item | Value |
+|---|---|
+| Date and time | 1 December 2026, 05:59 IST |
+| Operating system | Linux |
+| Git | 2.47.3 |
+| Branch | `feat/epic-1-python-3.11` |
+| Pythons | 3.13.5 and 3.11.18 |
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Full suite, Python 3.13.5 and 3.11.18 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 155 tests, OK |
+| Validator, Python 3.13.5 and 3.11.18 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+
+Older interpreters are no longer supported, so no Python 3.8 run is planned.
+
+Not run: native Windows, continuous integration, and a live Claude Code
+session. Evidence level: structurally valid only.
+
+## Earlier run at 243bb51 (155 tests, kept as history)
+
+This was the latest result before the Python 3.11 minimum change above. It was run after the second architect re-review and two more automated review passes.
 
 | Item | Value |
 |---|---|
