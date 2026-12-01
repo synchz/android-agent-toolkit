@@ -7,6 +7,9 @@ package or marketplace command.
 These steps have been written but not yet carried out against a real consumer
 project. See [status.md](status.md).
 
+Plugin installation has been assessed but is not offered yet. See
+[compatibility.md](compatibility.md).
+
 ## What gets installed
 
 | Source in the toolkit | Destination in your app |
