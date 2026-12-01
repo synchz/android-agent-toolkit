@@ -46,7 +46,7 @@ mean the asset was invoked. See the limits at the end of the smoke record.
 | `claude -p` with `--plugin-dir` | Non-interactive run with a session plugin | Observed |
 | `claude plugin validate` | Manifest and component check | Observed. See the limits below |
 | Plugin namespacing | `<plugin>:<name>` for skills and agents | Observed in `Provides` and in answers |
-| Skill or agent invocation through a plugin | `/<plugin>:<skill>`, agent by namespaced name | Not run (F01.06, F01.07) |
+| Skill or agent invocation through a plugin | `/<plugin>:<skill>`, agent by namespaced name | Skill: Observed (F01.06, see [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md)). Agent: Not run (F01.07) |
 | User and project scope installs | `--scope user` and `--scope project` | Documented. Not run |
 
 ## Loading mechanisms
