@@ -2,21 +2,38 @@
 
 ## Claude Code documentation
 
-Consulted on 12 November 2026 to choose file locations and frontmatter fields.
+Skills and Subagents consulted on 12 November 2026 against Claude Code
+2.1.316, and re-read on 1 December 2026 against Claude Code 2.1.332. The
+plugin, CLI, headless and settings pages were read on 1 December 2026
+against 2.1.332 for the compatibility assessment. None of these pages
+publishes a revision marker, so a read is identified by date and installed
+CLI version.
 
 | Page | Used for |
 |---|---|
 | [Skills](https://code.claude.com/docs/en/skills) | Project skill location `.claude/skills/<name>/SKILL.md`; frontmatter fields; supporting files referenced by relative links; the listing limit for descriptions; when a reload is needed |
 | [Subagents](https://code.claude.com/docs/en/sub-agents) | Project agent location `.claude/agents/`; required `name` and `description`; `tools` and `skills` fields; how agents are invoked; when a restart is needed |
+| [Plugins](https://code.claude.com/docs/en/plugins) | What a plugin is and how to try one with `--plugin-dir` |
+| [Plugins reference](https://code.claude.com/docs/en/plugins-reference) | Manifest location and keys; `skills` and `agents` path rules; namespacing; which agent fields plugins ignore; caching |
+| [Plugin marketplaces](https://code.claude.com/docs/en/plugin-marketplaces) | Catalogue file format and local-path marketplaces |
+| [CLI reference](https://code.claude.com/docs/en/cli-reference) | `--plugin-dir`, `--bare`, `claude plugin` subcommands and `claude plugin validate` exit codes |
+| [Headless mode](https://code.claude.com/docs/en/headless) | Non-interactive `-p` runs |
+| [Settings](https://code.claude.com/docs/en/settings) | Plugin and marketplace settings. The exact JSON shapes were not read |
 | [Project instructions](https://code.claude.com/docs/en/memory) | Role of `CLAUDE.md`. Not re-read for this work |
 | [Quickstart](https://code.claude.com/docs/en/quickstart) | Installation pointer for users. Not re-read for this work |
 
-Coverage: both pages were read to the end, in two passes each. The first pass
+Coverage of the first read: both pages were read to the end, in two passes each. The first pass
 (about the first 100,000 characters) contained the frontmatter reference
 tables and was read through an automated fetch that summarises content, so
 field names and limits there were not seen verbatim. The second pass (the
 remainder: sharing, examples and troubleshooting) was read as page text and
 added no frontmatter fields. Re-check the pages before adding a field.
+
+On 1 December 2026 the frontmatter reference tables on both pages were read
+again. The skill table lists 20 fields and the subagent table lists 19. Both
+lists match `SKILL_FIELDS` and `AGENT_FIELDS` in `scripts/validate_toolkit.py`
+exactly, so no field was added or removed. The required fields are unchanged:
+none for skills, `name` and `description` for subagents.
 
 What the documentation requires, as used by the validator:
 
@@ -40,7 +57,8 @@ Other documented behaviour relied on:
   The documentation does not say what happens when a named skill is absent.
 - `claude plugin validate <dir>` is documented as finding `SKILL.md` files
   whose frontmatter does not parse. On version 2.1.316 it did not flag a
-  deliberately broken copy, so this toolkit does not rely on it.
+  deliberately broken copy, so this toolkit does not rely on it. This has
+  not yet been re-tested on 2.1.332.
 
 Fields this toolkit uses:
 
