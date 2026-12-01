@@ -97,7 +97,7 @@ No such project has been generated yet.
 
 ## Validator
 
-`scripts/validate_toolkit.py` needs Python 3.8+ and no third-party packages.
+`scripts/validate_toolkit.py` needs Python 3.11+ and no third-party packages.
 
 ```
 python scripts/validate_toolkit.py            # validate this repository
