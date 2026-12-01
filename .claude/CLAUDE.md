@@ -2,7 +2,7 @@
 
 These are instructions for working on the toolkit itself. They are not
 instructions for an Android app that uses the toolkit; that guidance lives in
-[templates/consumer-claude-guidance.md](templates/consumer-claude-guidance.md).
+[templates/consumer-claude-guidance.md](../templates/consumer-claude-guidance.md).
 Never copy this file into a consumer project.
 
 ## Scope
@@ -12,10 +12,10 @@ Never copy this file into a consumer project.
 - Claude Code only. Do not add adapters for other assistants.
 - No Android application, Gradle project or sample app lives here. The
   demonstration app is a separate repository. See
-  [docs/decisions/001-toolkit-and-consumer-separation.md](docs/decisions/001-toolkit-and-consumer-separation.md).
+  [docs/decisions/001-toolkit-and-consumer-separation.md](../docs/decisions/001-toolkit-and-consumer-separation.md).
 - What is public, what stays in a maintainer's private workspace and what a
   consumer copies is set out in
-  [docs/repository-boundaries.md](docs/repository-boundaries.md).
+  [docs/repository-boundaries.md](../docs/repository-boundaries.md).
 - Add one capability at a time. Do not create placeholder skills, agents,
   hooks or scripts for future work.
 
@@ -28,6 +28,13 @@ Never copy this file into a consumer project.
 - `docs/` - how the toolkit works, how to install it, current status, sources,
   decisions and verification records.
 - `scripts/` - the structural validator and its tests.
+- `.claude-plugin/plugin.json` - plugin manifest. The repository root is the
+  plugin root; the manifest points at the `.claude/` paths above, so each
+  asset has one copy. Its `agents` list must name every agent file.
+- `.claude/CLAUDE.md` - this file. It lives here, not at the root, because
+  Claude Code does not load a `CLAUDE.md` at a plugin root and
+  `claude plugin validate` warns about one; Claude Code reads
+  `.claude/CLAUDE.md` as project instructions.
 
 ## Rules for reusable assets
 
@@ -54,7 +61,7 @@ Keep three levels distinct in every document and report:
 
 Never report a higher level from evidence of a lower one. Record what was run,
 its exit code and what was not run in `docs/verification/`, and keep
-[docs/status.md](docs/status.md) current. The README lists only capabilities
+[docs/status.md](../docs/status.md) current. The README lists only capabilities
 that exist.
 
 ## Validation
@@ -73,7 +80,7 @@ rule `CLAUDE` only if the official documentation states it; everything else
 is `TOOLKIT`. Do not present a toolkit convention as a Claude requirement.
 
 Runtime behaviour is checked with
-[docs/verification/smoke-test-architecture.md](docs/verification/smoke-test-architecture.md),
+[docs/verification/smoke-test-architecture.md](../docs/verification/smoke-test-architecture.md),
 which needs a signed-in Claude Code session.
 
 ## Git
@@ -81,7 +88,7 @@ which needs a signed-in Claude Code session.
 - Work on a feature or fix branch from `beta`. For an urgent production fix,
   use a `hotfix/*` branch from `main` instead, so unreleased `beta` changes do
   not reach it. `main` is the default stable branch. See
-  [CONTRIBUTING.md](CONTRIBUTING.md). Do not reset, force-checkout or rewrite
+  [CONTRIBUTING.md](../CONTRIBUTING.md). Do not reset, force-checkout or rewrite
   history.
 - Do not push, create remotes, merge, tag releases or publish anything unless
   the user asks for that specific action.

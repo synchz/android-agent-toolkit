@@ -152,10 +152,14 @@ Consequences to settle in F01.04 and F01.05:
 - **`CLAUDE.md` at the plugin root.** The plugins reference
   (https://code.claude.com/docs/en/plugins-reference, read 2026-12-01) says
   "A `CLAUDE.md` at the plugin root isn't loaded as context, and `claude
-  plugin validate` warns when it finds one." The repository root has a
+  plugin validate` warns when it finds one." The repository root had a
   `CLAUDE.md` and the scratch fixture did not, so the strict run in F01.04
-  may report this warning. F01.04 has to resolve it and record the result.
-  Evidence level: Documented, not observed.
+  might have reported this warning. F01.04 had to resolve it and record the result.
+  In F01.04 the strict run from the repository root reported this warning
+  (Observed). It was resolved by moving the maintainer instructions,
+  unchanged, to `.claude/CLAUDE.md`, which Claude Code also reads as project
+  instructions (https://code.claude.com/docs/en/memory). The result is in
+  [verification/plugin-manifest.md](verification/plugin-manifest.md).
 - **Preload.** Run case P3 before telling users the agent's preload works as a
   plugin.
 - **Validation.** Do not rely on `claude plugin validate` for frontmatter.
