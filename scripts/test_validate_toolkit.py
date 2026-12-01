@@ -126,7 +126,7 @@ def absolute_imports(source):
 
 def module_is_stdlib(name):
     """True when name is built in, frozen or installed with the standard
-    library rather than in site-packages. Works on Python 3.8+."""
+    library rather than in site-packages. Works on Python 3.11+."""
     if name in sys.builtin_module_names:
         return True
     try:

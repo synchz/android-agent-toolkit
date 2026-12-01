@@ -72,7 +72,7 @@ set fails the check. The step-by-step procedure is in
 
 ## Standalone public development
 
-A contributor needs only a clone of this repository and Python 3.8 or newer.
+A contributor needs only a clone of this repository and Python 3.11 or newer.
 
 ```
 git clone <toolkit-url>
