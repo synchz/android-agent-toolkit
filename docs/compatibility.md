@@ -1,0 +1,150 @@
+# Claude Code compatibility
+
+This page records what Claude Code supports for the assets in this toolkit,
+how each claim was checked, and what that means for packaging. It is an
+assessment for F01.03. It does not change the install path: manual copy is
+still the only offered one, see [installation.md](installation.md).
+
+## Sources and version
+
+- Read on 1 December 2026 against Claude Code **2.1.332**.
+- The pages are listed in [references.md](references.md). None of them
+  publishes a revision marker, so a read is identified by date and CLI
+  version.
+- Behaviour was tested by running the 2.1.332 CLI. The commands, exit codes
+  and limits are in
+  [verification/plugin-loading-smoke.md](verification/plugin-loading-smoke.md).
+- `python scripts/check_claude_code.py` reports whether the installed version
+  is the one recorded here.
+
+Evidence levels used below:
+
+- **Documented**: stated in the official pages, not run here.
+- **Observed**: run on 2.1.332 and the result recorded in the smoke record.
+- **Not run**: neither of the above for this toolkit.
+
+"Observed" for discovery means a model's answer named the asset. It does not
+mean the asset was invoked. See the limits at the end of the smoke record.
+
+## Feature map
+
+| Toolkit element | Claude Code capability | Evidence |
+|---|---|---|
+| Skill at `.claude/skills/<name>/SKILL.md` | Project skill location | Documented |
+| Supporting `references/` files linked from `SKILL.md` | Supporting files by relative link | Documented |
+| `argument-hint` and `$ARGUMENTS` in a skill | Skill frontmatter field and argument substitution | Documented |
+| Agent at `.claude/agents/<name>.md` | Project subagent location | Documented |
+| Agent `tools` | Subagent tool allowlist | Documented |
+| Agent `skills` preload | Injects named skills at startup | Documented. Inside a plugin: not run |
+| Plugin manifest `.claude-plugin/plugin.json` | Optional; only `name` is required | Observed (loads, validates) |
+| Manifest `skills` set to `./.claude/skills/` | Adds a directory to the default `skills/` scan | Observed (loaded, named in answer) |
+| Manifest `agents` set to a list of `.md` files under `./.claude/agents/` | Replaces the default `agents/` scan | Observed (loaded, named in answer) |
+| Default plugin layout (`skills/`, `agents/` at the plugin root) | Standard layout | Observed (loaded, named in answer) |
+| `--plugin-dir` | Session-only plugin, id `<name>@inline` | Observed with `plugin list` and `-p` |
+| Local-path marketplace | `marketplace add`, `install`, `uninstall`, `marketplace remove` | Observed, scope `local` only |
+| `claude -p` with `--plugin-dir` | Non-interactive run with a session plugin | Observed |
+| `claude plugin validate` | Manifest and component check | Observed. See the limits below |
+| Plugin namespacing | `<plugin>:<name>` for skills and agents | Observed in `Provides` and in answers |
+| Skill or agent invocation through a plugin | `/<plugin>:<skill>`, agent by namespaced name | Not run (F01.06, F01.07) |
+| User and project scope installs | `--scope user` and `--scope project` | Documented. Not run |
+
+## Loading mechanisms
+
+| Mechanism | Status for this toolkit |
+|---|---|
+| Project `.claude/` in the consumer repository (manual copy) | The offered install path. Discovery in a consumer project not yet run |
+| `--plugin-dir <path>` | Observed to load a scratch copy. Session only |
+| Marketplace install from a local folder, scope `local` | Observed: add, install, list, discovery, uninstall, remove all exited 0 |
+| Marketplace from a remote source | Not run |
+
+Marketplace installs are documented as copied to a cache under the user's
+Claude folder, and files outside the plugin directory are not copied.
+Plugins loaded with `--plugin-dir` and plugins from a local-path marketplace
+were listed as read from their original folders.
+
+## Unsupported, unavailable or unreliable
+
+- **Agent directories in `agents`.** The documented rule is that `agents`
+  accepts `.md` file paths and not directories, and that it replaces the
+  default `agents/` scan. A manifest must therefore name each agent file.
+  Documented; the observed manifest used a file list.
+- **Component paths.** Paths must start with `./`. Paths containing `..`,
+  symlinks that leave the plugin and paths outside the plugin root are
+  documented as rejected. Not run.
+- **Agent fields ignored in plugins.** Plugin agents ignore `hooks`,
+  `mcpServers`, `permissionMode` and `initialPrompt`. The toolkit's agent
+  uses none of them. Documented.
+- **Agent priority.** Plugin agents rank below project `.claude/agents/`, so a
+  consumer's own copy of `android-architect` shadows the plugin one.
+  Documented.
+- **`skills:` preload inside a plugin.** The pages do not say whether an
+  un-namespaced name such as `android-select-architecture` resolves to the
+  skill in the same plugin. Not run (case P3). Until it is, do not claim the
+  agent's preload works when installed as a plugin.
+- **`claude plugin validate` does not catch broken skill frontmatter.** A copy
+  with an unclosed flow-sequence line in `SKILL.md` frontmatter passed with
+  exit 0, and the problem was not reported. This matches the 2.1.316 result
+  noted in [references.md](references.md). The toolkit's own validator stays
+  the structural check.
+- **`--strict` fails on a missing `author`.** The only warning on the
+  manifest was the missing author, and `--strict` turned it into exit 1.
+  Adding `author` to the manifest is expected to remove it. Not yet run.
+- **Plugin directory checks.** `validate` also prints that the plugin directory
+  would refuse a plugin without a README and a license, and warns about a
+  missing icon. These do not change the exit code without
+  `--profile directory`, which was not run.
+- **Uninstall leaves files.** After `uninstall` and `marketplace remove`, an
+  empty versioned directory stayed in the plugin cache and the work
+  directory's `.claude/settings.local.json` kept empty `enabledPlugins` and
+  `extraKnownMarketplaces`. Observed.
+- **Hooks under `--bare`.** Plugin hooks are documented as not running under
+  `--bare`. The toolkit ships no hooks, so this does not affect it.
+- **`/plugin` in `-p` mode.** Interactive plugin commands are not available in
+  a non-interactive run. Documented. The `claude plugin ...` subcommands were
+  used instead.
+
+## Version constraints
+
+- Everything the toolkit uses was available before 2.1.316.
+- Tested: 2.1.332 only. Other versions are untested, not known to fail.
+- The manifest `engines` key (documented from 2.1.323) and the `network` key
+  (from 2.1.328) are not needed and should not be added.
+- `claude plugin eval` exists in 2.1.332. It was not run and is not adopted.
+
+## Packaging recommendation for F01.04 and F01.05
+
+This is a recommendation, not a decision. It follows decisions C01, C02, C16
+and C20 in the decision log.
+
+1. Keep `.claude/skills/` and `.claude/agents/` as the canonical location.
+   Never keep two copies of an asset.
+2. Add a root `.claude-plugin/plugin.json` that points at the existing paths:
+   `"skills": "./.claude/skills/"` and
+   `"agents": ["./.claude/agents/android-architect.md"]`. This layout loaded
+   with `--plugin-dir` and from a local marketplace on 2.1.332 (Observed). The
+   agents list must name files, so each new agent needs an entry.
+3. Include `name`, `version`, `description`, `author` and `license`. Adding
+   `author` avoids the `--strict` failure. Check this by running
+   `claude plugin validate --strict` when the manifest exists.
+4. Ship no hooks, MCP servers or commands in E01.
+5. Keep manual copy as the second install path (C02).
+6. If a later check shows the nested paths fail on another version, the
+   fallback is one move to root `skills/` and `agents/`, which also loaded
+   (Observed), never a second copy.
+
+Consequences to settle in F01.04 and F01.05:
+
+- **Names.** Plugin skills are namespaced, for example
+  `/android-agent-toolkit:android-select-architecture`. The manual install
+  keeps the plain name. The guidance in
+  [templates/consumer-claude-guidance.md](../templates/consumer-claude-guidance.md)
+  would need to cover both.
+- **Shadowing.** A consumer's project-level copy shadows the plugin agent.
+- **Repository root as plugin root.** A plugin install copies the plugin
+  directory to the cache, which here would include `docs/` and `scripts/`.
+  Weigh this against [repository-boundaries.md](repository-boundaries.md)
+  before choosing the root. This page does not decide it. The test used
+  copies that held only the two assets, not the repository root.
+- **Preload.** Run case P3 before telling users the agent's preload works as a
+  plugin.
+- **Validation.** Do not rely on `claude plugin validate` for frontmatter.
