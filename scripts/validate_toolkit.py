@@ -46,6 +46,27 @@ Toolkit conventions checked (stricter than Claude Code):
       documentation does not say what Claude Code does when it is missing)
     - every supporting file in a skill directory is linked from SKILL.md
     - links, portability and no-bundled-app rules listed below
+    - no symbolic link or submodule anywhere under root or in the index;
+      links are reported and never followed or read
+    - boundary audit (see docs/repository-boundaries.md):
+      private-path   no private-only file in the publishable set (personal
+                     settings, CLAUDE.local.md, env files, keystores, keys,
+                     planning directories, .claude/ other than skills and
+                     agents)
+      secret-*       no likely secret in any UTF-8 file of the publishable
+                     set (private key blocks, GitHub, Anthropic, AWS and
+                     Google keys, credential names assigned a literal);
+                     values are never printed, only a fingerprint; files
+                     that are not UTF-8 get a warning
+      distributable  the files a consumer copies (every entry in each skill
+                     directory and in .claude/agents/, including caches and
+                     ignored files, plus DISTRIBUTED_TEMPLATE) hold no
+                     maintainer-only or private file name, agents are
+                     top-level .md files only, and every such file is in
+                     the publishable set
+      allowlist      every BOUNDARY_ALLOWLIST entry is for a secret-* rule,
+                     has a nonblank string reason and suppresses exactly
+                     one current finding
 
 What this checks:
     - required toolkit files exist
@@ -56,6 +77,17 @@ What this checks:
     - reusable Markdown does not point at author-machine paths, sibling
       planning folders or example-app names
     - no Android/Gradle project has been bundled into the toolkit
+
+Boundary audit file set: when root is the top of a git work tree, the
+publishable files are the tracked files plus untracked files that are not
+ignored ("file set: git"). Otherwise every file under root counts, as in a
+release archive ("file set: tree"). Git being missing, or root not being the
+top of a work tree, selects tree mode. A root with a .git entry that git
+cannot inspect, a .git entry that is a link, a git that rejects the safe read
+options or an index that cannot be listed is a validation error, never a fall
+back. The summary line names the mode used. In git mode
+the secret scan reads the staged blob and the working copy of each path; an
+unmerged index entry or an unreadable staged blob is an error.
 
 What this cannot check:
     - whether Claude Code discovers or correctly invokes the skill or agent
@@ -68,9 +100,16 @@ What this cannot check:
 from __future__ import annotations
 
 import argparse
+import functools
+import hashlib
+import os
 import re
+import shutil
+import stat
+import subprocess
 import sys
 import unicodedata
+from collections import namedtuple
 from pathlib import Path
 from urllib.parse import unquote as url_unquote
 
@@ -87,6 +126,7 @@ REQUIRED_FILES = [
     "docs/installation.md",
     "docs/status.md",
     "docs/references.md",
+    "docs/repository-boundaries.md",
     "docs/decisions/001-toolkit-and-consumer-separation.md",
     "docs/verification/bootstrap.md",
     "templates/consumer-claude-guidance.md",
@@ -174,20 +214,30 @@ def _unquote(value):
     return value
 
 
+def _field_label(key):
+    """A frontmatter key safe to print: the quoted key only when it is a
+    documented skill or agent field, otherwise a fingerprint, because an
+    arbitrary key can itself be a secret. Values are never printed."""
+    if key in SKILL_FIELDS or key in AGENT_FIELDS:
+        return "'%s'" % key
+    return "field fingerprint %s" % fingerprint(key)
+
+
 def _plain_scalar(raw, key):
+    label = _field_label(key)
     if raw[0] in "\"'":
         if len(raw) < 2 or raw[-1] != raw[0]:
-            raise FrontmatterError("'%s': unterminated quoted value" % key)
+            raise FrontmatterError("%s: unterminated quoted value" % label)
         return raw[1:-1]
     if raw[0] in "{&*!%@`|>":
         raise FrontmatterError(
-            "'%s': value starts with '%s', which this validator does not support"
-            % (key, raw[0]), TOOLKIT)
+            "%s: value starts with a character this validator does not support"
+            % label, TOOLKIT)
     raw = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
     if ": " in raw or raw.endswith(":"):
         raise FrontmatterError(
-            "'%s': unquoted value contains ': ', which is invalid YAML; "
-            "quote the value or rephrase it" % key)
+            "%s: unquoted value contains ': ', which is invalid YAML; "
+            "quote the value or rephrase it" % label)
     return raw
 
 
@@ -196,7 +246,8 @@ def parse_simple_yaml(lines):
 
     Supported: top-level 'key: value' scalars (plain or quoted), block scalars
     ('>' and '|'), inline lists ('[a, b]') and block lists ('- item').
-    Anything else raises FrontmatterError.
+    Anything else raises FrontmatterError. Messages give the file line
+    number (lines[0] is file line 2) and never the line's text.
     """
     data = {}
     i = 0
@@ -206,13 +257,14 @@ def parse_simple_yaml(lines):
             i += 1
             continue
         if line[0] in " \t":
-            raise FrontmatterError("unexpected indented line: %r" % line.strip())
+            raise FrontmatterError("line %d: unexpected indented line" % (i + 2))
         match = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):(?:\s+(.*))?$", line.rstrip())
         if not match:
-            raise FrontmatterError("cannot parse line: %r" % line.strip())
+            raise FrontmatterError("cannot parse line %d" % (i + 2))
         key, raw = match.group(1), (match.group(2) or "").strip()
+        label = _field_label(key)
         if key in data:
-            raise FrontmatterError("duplicate key '%s'" % key)
+            raise FrontmatterError("duplicate key %s" % label)
         i += 1
         if raw == "" or re.match(r"^[>|][+-]?$", raw):
             block = []
@@ -228,11 +280,11 @@ def parse_simple_yaml(lines):
                 data[key] = [_unquote(item[1:]) for item in items]
             else:
                 raise FrontmatterError(
-                    "'%s': nested mappings are not supported by this validator" % key,
+                    "%s: nested mappings are not supported by this validator" % label,
                     TOOLKIT)
         elif raw.startswith("["):
             if not raw.endswith("]"):
-                raise FrontmatterError("'%s': unterminated inline list" % key)
+                raise FrontmatterError("%s: unterminated inline list" % label)
             inner = raw[1:-1].strip()
             data[key] = [_unquote(p) for p in inner.split(",")] if inner else []
         else:
@@ -288,17 +340,534 @@ def _inside(path, parent):
         return False
 
 
+# -- boundary audit: file sets ------------------------------------------------
+
+# mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
+# In git mode, index maps each stage-0 index path to (mode, oid) and unmerged
+# lists paths that have a conflict stage. links lists index entries that are
+# symbolic links or submodules. All three are empty in tree mode. failure is a
+# redacted reason when the root is a git work tree whose index could not be
+# read; paths are then empty and validation must fail, never fall back.
+FileSet = namedtuple("FileSet", "mode paths index unmerged links failure",
+                     defaults=(None, (), (), None))
+
+WALK_EXCLUDED = {".git", "__pycache__"}
+# The boundary audit skips only .git; caches can hold private or secret files.
+AUDIT_WALK_EXCLUDED = {".git"}
+REGULAR_FILE_MODES = {"100644", "100755"}
+LINK_MODES = {"120000", "160000"}  # symbolic link, submodule (gitlink)
+
+
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def is_link_or_junction(path):
+    """True for a symbolic link or a Windows directory junction. os.path.islink
+    is False for a junction, so also ask os.path.isjunction (Python 3.12+) or,
+    on older Pythons, test the reparse-point attribute where lstat has it."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        attributes = os.lstat(path).st_file_attributes
+    except (OSError, AttributeError):
+        return False
+    return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
+    """Return (files, links): sorted POSIX paths relative to base. Every name
+    is tested for being a symbolic link before anything else; links are
+    listed, never resolved or descended, so dangling links and links to
+    directories are both caught. Only regular files are returned (checked
+    with lstat, so nothing is opened or followed). Names in exclude are
+    skipped. Directories whose path relative to base is in prune (recorded
+    submodules) are not descended. When problems is a list, a
+    (relative path, message) pair is appended for every directory that cannot
+    be listed and every entry that is neither a regular file nor a
+    directory; messages never hold an absolute path. Names in top_exclude are
+    skipped only directly under base."""
+    base = str(base)
+    files, links = [], []
+
+    def relative_to_base(path):
+        relative = os.path.relpath(str(path), base)
+        return "." if relative == os.curdir else relative.replace(os.sep, "/")
+
+    def on_error(exc):
+        if problems is not None:
+            reason = exc.__class__.__name__
+            if exc.strerror:
+                reason += ": " + exc.strerror
+            problems.append((relative_to_base(exc.filename or base),
+                             "directory cannot be listed (%s); the audit is "
+                             "incomplete" % reason))
+
+    for current, dirnames, filenames in os.walk(base, onerror=on_error,
+                                                followlinks=False):
+        relative = os.path.relpath(current, base)
+        prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
+        kept = []
+        for name in dirnames:
+            if is_link_or_junction(os.path.join(current, name)):
+                links.append(prefix + name)
+            elif (name not in exclude and prefix + name not in prune
+                  and not (prefix == "" and name in top_exclude)):
+                kept.append(name)
+        dirnames[:] = sorted(kept)
+        for name in filenames:
+            if is_link_or_junction(os.path.join(current, name)):
+                links.append(prefix + name)
+            elif name not in exclude:
+                try:
+                    regular = stat.S_ISREG(
+                        os.lstat(os.path.join(current, name)).st_mode)
+                except OSError:
+                    regular = False
+                if regular:
+                    files.append(prefix + name)
+                elif problems is not None:
+                    problems.append((prefix + name,
+                                     "not a regular file (pipe, socket, device "
+                                     "or unreadable entry); it is not read"))
+    return sorted(files), sorted(links)
+
+
+def _audit_walk_files(root):
+    return _lexical_walk(root, AUDIT_WALK_EXCLUDED)[0]
+
+
+def _any_link(root, path):
+    """True when path, or any directory between root and path, is a
+    symbolic link."""
+    root, path = Path(root), Path(path)
+    for part in path.relative_to(root).parts:
+        root = root / part
+        if is_link_or_junction(root):
+            return True
+    return False
+
+
+# Global git options for every read: never fetch a missing object from a
+# promisor remote and never substitute a replacement object. Both need
+# an unsupported git fails closed: in a confirmed work tree it is a validation
+# error, never a fall back to tree mode. Support is probed once by running git
+# with the options, not inferred from a version number.
+GIT_READ_OPTIONS = ["--no-lazy-fetch", "--no-replace-objects"]
+
+
+def _resolve_git(root):
+    """(path, refused). path is the absolute git executable found on PATH, or
+    None when there is none. refused is True when one was found but sits in
+    the audited root or in the current directory, so it is not run. Callers
+    resolve once and pass the path to every git call."""
+    found = shutil.which("git")
+    if found is None:
+        return None, False
+    listed = os.path.abspath(found)
+    # Check both where PATH lists git and where the link finally lands, and
+    # run the resolved file, so the file checked is the file launched.
+    path = os.path.realpath(listed)
+    here = os.path.normcase(os.path.realpath(os.getcwd()))
+    top = os.path.normcase(os.path.realpath(str(root)))
+    for candidate in (os.path.dirname(listed), os.path.dirname(path)):
+        directory = os.path.normcase(os.path.realpath(candidate))
+        if (directory == here or directory == top
+                or directory.startswith(top + os.sep)):
+            return None, True
+    return path, False
+
+
+@functools.lru_cache(maxsize=None)
+def _git_supports_read_options(git):
+    try:
+        probe = subprocess.run([git] + GIT_READ_OPTIONS + ["version"],
+                               capture_output=True)
+    except OSError:
+        return False
+    return probe.returncode == 0
+
+
+def _git_command(git, root, *args):
+    return [git] + GIT_READ_OPTIONS + ["-C", str(root)] + list(args)
+
+
+def _git_failure(reason):
+    """A git-mode FileSet that makes validation fail. The reason is fixed text,
+    never git's stderr or a path."""
+    return FileSet("git", [], {}, (), (), reason)
+
+
+def _git_rev_parse(git, root, *options):
+    """Output of 'git rev-parse <options>' as a path string, or None."""
+    done = subprocess.run([git, "-C", str(root), "rev-parse"] + list(options),
+                          capture_output=True)
+    out = done.stdout[:-1] if done.stdout.endswith(b"\n") else done.stdout
+    return os.fsdecode(out) if done.returncode == 0 and out else None
+
+
+def _git_location_is_default(git, root):
+    """True when git reads the checkout's own repository and index. The
+    validator never reads os.environ, so instead of scrubbing inherited GIT_DIR,
+    GIT_INDEX_FILE and similar variables it asks git where it is looking and
+    refuses to run when that is not <root>/.git and its own index."""
+    try:
+        git_dir = _git_rev_parse(git, root, "--absolute-git-dir")
+        index = _git_rev_parse(git, root, "--git-path", "index")
+        if git_dir is None or index is None:
+            return False
+        expected = os.path.join(str(root), ".git")
+        if os.path.isfile(expected):
+            with open(expected, "rb") as handle:
+                line = handle.readline().decode("utf-8", "replace").strip()
+            if not line.startswith("gitdir:"):
+                return False
+            expected = os.path.join(str(root), line[len("gitdir:"):].strip())
+        same = lambda a, b: (os.path.normcase(os.path.realpath(a))
+                             == os.path.normcase(os.path.realpath(b)))
+        index = os.path.join(str(root), index) if not os.path.isabs(index) else index
+        return same(git_dir, expected) and same(index, os.path.join(git_dir, "index"))
+    except OSError:
+        return False
+
+
+def _git_files(root):
+    """FileSet of index entries plus untracked-but-not-ignored files; None when
+    git is missing or root is not the top of a work tree (tree mode). Once root
+    is confirmed as a work tree top, a git problem is a failure FileSet, never
+    None."""
+    git, refused = _resolve_git(root)
+    # A .git entry (directory, or file for a linked work tree) marks a
+    # checkout. Git must then be able to inspect it; tree mode is only for a
+    # root with no .git entry at all.
+    git_path = os.path.join(str(root), ".git")
+    git_entry = os.path.lexists(git_path)
+    if git is None and not refused:
+        return (_git_failure("git is not available to inspect the checkout")
+                if git_entry else None)
+    if git_entry and is_link_or_junction(git_path):
+        # Git would read metadata outside the root before check_links reports it.
+        return _git_failure("the .git entry is a symbolic link or junction "
+                            "and is not followed")
+    uninspectable = (_git_failure("git could not inspect the checkout")
+                     if git_entry else None)
+    if refused:
+        return (_git_failure("the git executable is inside the audited root or "
+                             "the current directory and was not run")
+                if git_entry else None)
+    try:
+        # Root discovery needs no object reads, so it runs without the read
+        # options and works on any git.
+        top = subprocess.run(
+            [git, "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True)
+        # Read bytes: text mode would turn a carriage return in a directory
+        # name into a newline and fail on undecodable names. Remove only
+        # git's final line terminator; a name may itself end in whitespace.
+        raw_top = top.stdout[:-1] if top.stdout.endswith(b"\n") else top.stdout
+        top_path = os.fsdecode(raw_top)
+        if top.returncode != 0 or not top_path:
+            return uninspectable
+        if Path(top_path).resolve() != root:
+            return uninspectable
+    except OSError:
+        return uninspectable
+    if not _git_location_is_default(git, root):
+        return _git_failure("git is redirected away from the checkout's own "
+                            ".git (for example by GIT_DIR or GIT_INDEX_FILE) "
+                            "and was not trusted")
+    if not _git_supports_read_options(git):
+        return _git_failure("this git does not support the safe read options "
+                            "(%s)" % " ".join(GIT_READ_OPTIONS))
+    try:
+        staged = subprocess.run(
+            _git_command(git, root, "ls-files", "-z", "--stage"),
+            capture_output=True)
+        others = subprocess.run(
+            _git_command(git, root, "ls-files", "-z", "--others",
+                         "--exclude-standard"),
+            capture_output=True)
+    except OSError:
+        return _git_failure("git could not be run to list the index")
+    if staged.returncode != 0 or others.returncode != 0:
+        return _git_failure("git failed to list the index")
+    index, unmerged, links = {}, set(), set()
+    # Records stay bytes until the pathname is decoded with the filesystem
+    # decoder, so the string opens the file git named on any host encoding.
+    for record in staged.stdout.split(b"\0"):
+        if not record:
+            continue
+        meta, _, raw_name = record.partition(b"\t")
+        fields = meta.decode("ascii", "replace").split(" ")
+        if len(fields) != 3 or not raw_name:
+            return _git_failure("git returned an index entry that cannot be parsed")
+        name = os.fsdecode(raw_name)
+        mode, oid, stage = fields
+        if mode in LINK_MODES:
+            links.add(name)
+        if stage == "0":
+            index[name] = (mode, oid)
+        else:
+            unmerged.add(name)
+    untracked = {os.fsdecode(name) for name in others.stdout.split(b"\0") if name}
+    paths = sorted(set(index) | unmerged | untracked)
+    return FileSet("git", paths, index, tuple(sorted(unmerged)), tuple(sorted(links)))
+
+
+def _read_blobs(root, oids):
+    """Map each oid to its object bytes, or to None when git cannot read it.
+    Uses one 'git cat-file --batch' process."""
+    found = {oid: None for oid in oids}
+    if not oids:
+        return found
+    git, _ = _resolve_git(root)
+    if git is None:
+        return found
+    try:
+        result = subprocess.run(
+            _git_command(git, root, "cat-file", "--batch"),
+            input=("\n".join(oids) + "\n").encode("ascii"), capture_output=True)
+    except OSError:
+        return found
+    if result.returncode != 0:
+        return found
+    data, position = result.stdout, 0
+    for oid in oids:
+        end = data.find(b"\n", position)
+        if end < 0:
+            break
+        header = data[position:end].split(b" ")
+        position = end + 1
+        if len(header) != 3:
+            continue
+        try:
+            size = int(header[2])
+        except ValueError:
+            break
+        found[oid] = data[position:position + size]
+        position += size + 1
+    return found
+
+
+def publishable_files(root):
+    """Return the FileSet that could reach the public repository.
+
+    In a git work tree whose top is root, that is every tracked file plus
+    every untracked file that is not ignored, so a new private file is caught
+    before it is staged and a force-added ignored file is caught because it
+    is in the index. Anywhere else (no git, not a work tree, root inside
+    another repository) every file under root counts, as it would in a release
+    archive, including cache directories. A git work tree whose index cannot
+    be read gives a FileSet with failure set, never tree mode.
+    """
+    root = Path(root).resolve()
+    git_set = _git_files(root)
+    if git_set is not None:
+        return git_set
+    return FileSet("tree", _audit_walk_files(root), {}, (), ())
+
+
+# The one template a consumer merges, per docs/repository-boundaries.md.
+DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
+
+
+def distributable_files(root, prune=()):
+    """Return sorted POSIX paths, relative to root, that a consumer copies,
+    following the copy rules in docs/repository-boundaries.md exactly:
+    DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
+    directory and everything under .claude/agents/. Nothing is excluded
+    inside those directories, so caches, .git and ignored files count.
+    Symbolic links are not followed; check_links reports them. Directories
+    named in prune (root-relative POSIX paths of recorded submodules) are not
+    descended."""
+    root = Path(root).resolve()
+    found = []
+    template = root / DISTRIBUTED_TEMPLATE
+    if template.is_file() and not _any_link(root, template):
+        found.append(DISTRIBUTED_TEMPLATE)
+    bases = []
+    skills = root / ".claude" / "skills"
+    if skills.is_dir() and not _any_link(root, skills):
+        try:
+            bases += sorted(p for p in skills.iterdir()
+                            if p.is_dir() and not is_link_or_junction(p))
+        except OSError:
+            pass  # check_skills reports the unlistable directory
+    agents = root / ".claude" / "agents"
+    if agents.is_dir() and not _any_link(root, agents):
+        bases.append(agents)
+    for base in bases:
+        start = base.relative_to(root).as_posix() + "/"
+        if any(start.startswith(p + "/") or start == p + "/" for p in prune):
+            continue
+        inner = {p[len(start):] for p in prune if p.startswith(start)}
+        found += [start + name for name in _lexical_walk(base, (), inner)[0]]
+    return sorted(found)
+
+
+def is_distributable_path(relative):
+    """True when the repo-relative POSIX path lies in the layout a consumer
+    copies (the same layout distributable_files walks on disk)."""
+    parts = relative.split("/")
+    if relative == DISTRIBUTED_TEMPLATE:
+        return True
+    if parts[:2] == [".claude", "agents"]:
+        return len(parts) > 2
+    return parts[:2] == [".claude", "skills"] and len(parts) > 3
+
+
+MAINTAINER_FILE_NAMES = {
+    "CLAUDE.md", "CLAUDE.local.md", "settings.json", "settings.local.json",
+}
+
+
+# -- boundary audit: private paths --------------------------------------------
+
+PRIVATE_FILE_NAMES = {
+    "CLAUDE.local.md": "personal Claude Code instructions",
+    "settings.local.json": "personal Claude Code settings",
+    ".env": "environment file",
+    "local.properties": "local Android SDK and build configuration",
+    "keystore.properties": "signing configuration",
+    "google-services.json": "service credentials",
+    "credentials.json": "credentials file",
+    ".netrc": "credentials file",
+    ".pypirc": "credentials file",
+    "id_rsa": "private SSH key",
+    "id_dsa": "private SSH key",
+    "id_ecdsa": "private SSH key",
+    "id_ed25519": "private SSH key",
+}
+PRIVATE_SUFFIXES = {
+    ".jks": "keystore", ".keystore": "keystore", ".p12": "key store",
+    ".pfx": "key store", ".pem": "key or certificate file",
+    ".key": "key file", ".ppk": "private SSH key",
+}
+PRIVATE_DIRECTORY = "planning"
+PUBLIC_CLAUDE_DIRS = {"skills", "agents"}
+
+
+def private_path_reason(relative):
+    """Return why a POSIX path relative to the root is private-only, or None."""
+    parts = relative.split("/")
+    name = parts[-1]
+    if name in PRIVATE_FILE_NAMES:
+        return PRIVATE_FILE_NAMES[name]
+    if name.startswith(".env."):
+        return "environment file"
+    suffix = Path(name).suffix.lower()
+    if suffix in PRIVATE_SUFFIXES:
+        return PRIVATE_SUFFIXES[suffix]
+    if PRIVATE_DIRECTORY in parts[:-1]:
+        return "planning directory"
+    if parts[0] == ".claude" and (len(parts) < 3 or parts[1] not in PUBLIC_CLAUDE_DIRS):
+        return ("only .claude/skills/ and .claude/agents/ are published; a "
+                "product-facing hook or setting needs a deliberate rule change")
+    return None
+
+
+# -- boundary audit: likely secrets -------------------------------------------
+
+_CREDENTIAL_NAME = (r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9]+[_.-])*"
+                    r"(?:password|passwd|secret|api[_-]?key"
+                    r"|access[_-]?token|auth[_-]?token|client[_-]?secret"
+                    r"|private[_-]?key|storePassword|keyPassword)"
+                    r"(?![A-Za-z0-9_-])")
+_QUOTE_OPT = "[" + chr(34) + chr(39) + "]?"
+_QUOTE_CLASS = chr(34) + chr(39)
+# A value is a placeholder only when a whole token has one of these forms; a
+# value that merely starts with a placeholder word is still a literal.
+_PLACEHOLDER_WORDS = r"[-_](?:[a-z]+|\d+)"
+def _placeholder(end):
+    """Negative lookahead for a whole placeholder token followed by end."""
+    return (
+    r"(?!(?:<[^<>\s]*>|\$\{[^{}\s]*\}|\{[^{}\s]*\}|\$[a-z_][a-z0-9_]*"
+    r"|%[a-z_][\w.]*%|\*{4,}|x{4,}(?:-x{4,})*"
+    r"|your(?:" + _PLACEHOLDER_WORDS + r")+"
+    r"|change[-_]?me\d*"
+    r"|(?:example|sample|dummy|placeholder|redacted)(?:" + _PLACEHOLDER_WORDS + r")*"
+    r")(?=" + end + r"))")
+
+
+_PLACEHOLDER = _placeholder(r"[" + chr(34) + chr(39) + r"\s#,;()]|$")
+# Inside quotes the closing quote ends the token; ';' or ',' are value text.
+_QUOTED = ("(?P<QN>[" + _QUOTE_CLASS + "])" + _placeholder(r"(?P=QN)")
+           + r"(?:(?!(?P=QN))\S){8,}(?P=QN)")
+_UNQUOTED = (_PLACEHOLDER + r"[^\s" + _QUOTE_CLASS + r"#,;()]{8,}(?=$|[\s,;#])")
+
+# The private key header is assembled so that this file does not match it.
+_DASHES = "-" * 5
+# (rule id, description, pattern). Matched text is never printed; findings
+# show a fingerprint instead.
+SECRET_PATTERNS = [
+    ("secret-private-key", "private key block",
+     re.compile(_DASHES + r"BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY" + _DASHES)),
+    ("secret-github-token", "GitHub token",
+     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
+    ("secret-anthropic-key", "Anthropic API key",
+     re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
+    ("secret-aws-key-id", "AWS access key id",
+     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("secret-google-api-key", "Google API key",
+     re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+    # A credential field name as the last segment of the key, with optional
+    # prefix segments joined by '_', '.' or '-' (DB_PASSWORD, db.password,
+    # aws-secret) and not followed by more identifier characters, then '=' or ':' and a quoted literal with matching quotes or an
+    # unquoted literal, or a space and a quoted literal. Literals are 8+
+    # characters with no whitespace. Placeholders pass: '<...>', '${...}',
+    # '{...}', '%NAME%', '$NAME', empty values and whole placeholder tokens
+    # (see _PLACEHOLDER); a value that only starts with one is reported.
+    ("secret-assignment", "credential assigned a literal value",
+     re.compile(_CREDENTIAL_NAME + _QUOTE_OPT + r"(?:\s*[=:]\s*(?:"
+                + _QUOTED.replace("QN", "q1") + "|" + _UNQUOTED + r")|\s+"
+                + _QUOTED.replace("QN", "q2") + ")",
+                re.IGNORECASE)),
+]
+FINGERPRINT_LENGTH = 12
+
+# (path, rule, fingerprint) -> reason. Fingerprint is the first 12 hex chars
+# of sha256(matched text), printed in the finding. Path rules use fingerprint
+# "". Only secret-* rules can be allowlisted. An entry suppresses exactly one
+# finding: same file, same rule, same matched text; a second identical match is
+# reported. An entry that suppresses nothing, covers another rule, or lacks a
+# nonblank string reason is an error. Never allowlist a real secret: treat it as compromised and rotate it.
+BOUNDARY_ALLOWLIST = {}
+
+
+def valid_reason(reason):
+    """An allowlist reason is a nonblank string; nothing else counts."""
+    return isinstance(reason, str) and bool(reason.strip())
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:FINGERPRINT_LENGTH]
+
+
 class Validator:
-    def __init__(self, root):
+    def __init__(self, root, allowlist=None):
         self.root = Path(root).resolve()
         self.errors = []
         self.warnings = []
+        self.file_set = None
+        self.allowlist = BOUNDARY_ALLOWLIST if allowlist is None else allowlist
+        self.allowlist_used = set()
+        self.links = []
 
     def rel(self, path):
+        """Lexical POSIX path relative to the root; never resolves links."""
         try:
-            return Path(path).resolve().relative_to(self.root).as_posix()
+            relative = os.path.relpath(os.path.normpath(str(path)), str(self.root))
         except ValueError:
             return str(path)
+        return relative.replace(os.sep, "/")
+
+    def linked(self, path):
+        """True when path is, or lies beneath, a reported link."""
+        relative = self.rel(path)
+        return any(relative == link or relative.startswith(link + "/")
+                   for link in self.links)
 
     def error(self, path, message, source=TOOLKIT):
         self.errors.append("[%s] %s: %s" % (source, self.rel(path), message))
@@ -310,17 +879,46 @@ class Validator:
         try:
             return path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            self.error(path, "cannot read as UTF-8 text (%s)" % exc)
+            # str(exc) can hold an absolute path or the undecodable bytes.
+            reason = exc.__class__.__name__
+            if isinstance(exc, OSError) and exc.strerror:
+                reason += ": " + exc.strerror
+            self.error(path, "cannot read as UTF-8 text (%s)" % reason)
             return None
 
     def walk(self):
-        for path in sorted(self.root.rglob("*")):
-            parts = path.relative_to(self.root).parts
-            if ".git" in parts or "__pycache__" in parts:
-                continue
-            yield path
+        """Regular files under the root, without following links."""
+        for relative in self.lexical_walk(self.root, WALK_EXCLUDED)[0]:
+            yield self.root / relative
+
+    def lexical_walk(self, base, exclude=()):
+        """_lexical_walk that never descends into a reported link, so the
+        contents of a submodule directory are not read."""
+        start = self.rel(base)
+        prune = set()
+        for link in self.links:
+            if start == ".":
+                prune.add(link)
+            elif link.startswith(start + "/"):
+                prune.add(link[len(start) + 1:])
+        return _lexical_walk(base, exclude, prune)
 
     # -- individual checks -------------------------------------------------
+
+    def check_links(self):
+        """Symbolic links and submodules are reported and never followed, so
+        nothing outside the repository is read or published through them."""
+        found = set(self.file_set.links)
+        problems = []
+        found.update(_lexical_walk(self.root, (), set(self.file_set.links),
+                                   problems, top_exclude={".git"})[1])
+        for relative, message in sorted(set(problems)):
+            self.error(self.root / relative, message)
+        self.links = sorted(found)
+        for relative in self.links:
+            self.error(self.root / relative,
+                       "symbolic link or submodule (link: not followed; use a "
+                       "regular file or directory)")
 
     def check_required_files(self):
         for name in REQUIRED_FILES:
@@ -338,7 +936,7 @@ class Validator:
             self.error(path, "frontmatter: %s" % exc, exc.source)
             return None
         for key in sorted(set(data) - allowed_fields):
-            self.error(path, "frontmatter: unknown field '%s'" % key)
+            self.error(path, "frontmatter: unknown field %s" % _field_label(key))
         if not body.strip():
             self.error(path, "body is empty; instructions are required")
         return data, text
@@ -346,10 +944,19 @@ class Validator:
     def check_skills(self):
         skills_dir = self.root / ".claude" / "skills"
         names = set()
-        if not skills_dir.is_dir():
+        if not skills_dir.is_dir() or self.linked(skills_dir):
             return names
-        for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+        try:
+            skill_dirs = sorted(p for p in skills_dir.iterdir()
+                                if p.is_dir() and not self.linked(p))
+        except OSError:
+            self.error(skills_dir, "directory cannot be listed; the audit is "
+                       "incomplete")
+            return names
+        for skill_dir in skill_dirs:
             skill_file = skill_dir / "SKILL.md"
+            if self.linked(skill_file):
+                continue
             if not skill_file.is_file():
                 self.error(skill_dir, "skill directory has no SKILL.md")
                 continue
@@ -369,12 +976,12 @@ class Validator:
                                "with a %s" % problem, CLAUDE)
                 if not NAME_RE.match(name):
                     self.error(skill_file,
-                               "frontmatter: name '%s' must be lowercase letters, "
-                               "digits and single hyphens" % name)
+                               "frontmatter: 'name' must be lowercase letters, "
+                               "digits and single hyphens")
                 if name != skill_dir.name:
                     self.error(skill_file,
-                               "frontmatter: name '%s' does not match directory '%s'"
-                               % (name, skill_dir.name))
+                               "frontmatter: 'name' does not match directory '%s'"
+                               % skill_dir.name)
             description = data.get("description")
             if not description or not isinstance(description, str):
                 self.error(skill_file, "frontmatter: 'description' is required by this toolkit")
@@ -398,17 +1005,21 @@ class Validator:
         for _, target in self.iter_links(text):
             target = url_unquote(target.split("#", 1)[0])
             if target and not SCHEME_RE.match(target):
-                linked.add((skill_file.parent / target).resolve())
-        for path in sorted(skill_dir.rglob("*")):
-            if path.is_file() and path != skill_file and path.resolve() not in linked:
+                linked.add(os.path.normpath(str(skill_file.parent / target)))
+        for relative in self.lexical_walk(skill_dir)[0]:
+            path = skill_dir / relative
+            if path != skill_file and os.path.normpath(str(path)) not in linked:
                 self.error(path, "supporting file is not linked from SKILL.md")
 
     def check_agents(self, skill_names):
         agents_dir = self.root / ".claude" / "agents"
-        if not agents_dir.is_dir():
+        if not agents_dir.is_dir() or self.linked(agents_dir):
             return
         seen = {}
-        for agent_file in sorted(agents_dir.rglob("*.md")):
+        for relative in self.lexical_walk(agents_dir)[0]:
+            if not relative.endswith(".md"):
+                continue
+            agent_file = agents_dir / relative
             loaded = self.load_frontmatter(agent_file, AGENT_FIELDS)
             if loaded is None:
                 continue
@@ -424,15 +1035,15 @@ class Validator:
                                CLAUDE)
                 if not NAME_RE.match(name):
                     self.error(agent_file,
-                               "frontmatter: name '%s' must be lowercase letters, "
-                               "digits and single hyphens" % name)
+                               "frontmatter: 'name' must be lowercase letters, "
+                               "digits and single hyphens")
                 if name != agent_file.stem:
                     self.error(agent_file,
-                               "frontmatter: name '%s' does not match file name '%s'"
-                               % (name, agent_file.stem))
+                               "frontmatter: 'name' does not match file name '%s'"
+                               % agent_file.stem)
                 if name in seen:
-                    self.error(agent_file, "frontmatter: name '%s' is also used by %s"
-                               % (name, self.rel(seen[name])))
+                    self.error(agent_file, "frontmatter: 'name' is also used by %s"
+                               % self.rel(seen[name]))
                 seen.setdefault(name, agent_file)
             description = data.get("description")
             if not description or not isinstance(description, str):
@@ -442,8 +1053,8 @@ class Validator:
             for skill in _as_list(data.get("skills", [])):
                 if skill not in skill_names:
                     self.error(agent_file,
-                               "frontmatter: preloaded skill '%s' does not exist "
-                               "under .claude/skills/" % skill)
+                               "frontmatter: preloaded skill (fingerprint %s) does "
+                               "not exist under .claude/skills/" % fingerprint(skill))
 
     def iter_links(self, text):
         for number, line in enumerate(strip_code(text), start=1):
@@ -451,18 +1062,17 @@ class Validator:
                 yield number, match.group(1).strip("<>").strip()
 
     def check_markdown(self):
-        skills_dir = (self.root / ".claude" / "skills").resolve()
-        claude_dir = (self.root / ".claude").resolve()
+        skills_dir = self.root / ".claude" / "skills"
+        claude_dir = self.root / ".claude"
         for path in self.walk():
-            if not path.is_file() or path.suffix.lower() != ".md":
+            if path.suffix.lower() != ".md":
                 continue
             text = self.read(path)
             if text is None:
                 continue
-            resolved = path.resolve()
 
             patterns = list(PORTABILITY_PATTERNS)
-            if _inside(resolved, claude_dir):
+            if _inside(path, claude_dir):
                 patterns += REUSABLE_PATTERNS
             for number, line in enumerate(text.splitlines(), start=1):
                 for pattern, message in patterns:
@@ -470,31 +1080,48 @@ class Validator:
                         self.error(path, "line %d: %s" % (number, message))
 
             boundary = None
-            if _inside(resolved, skills_dir):
-                relative = resolved.relative_to(skills_dir)
+            if _inside(path, skills_dir):
+                relative = path.relative_to(skills_dir)
                 if len(relative.parts) > 1:
                     boundary = skills_dir / relative.parts[0]
 
             for number, target in self.iter_links(text):
+                # The target is never printed; it may name something private.
+                where = "(link target fingerprint %s)" % fingerprint(target)
                 if DRIVE_RE.match(target) or target.startswith(("/", "\\")):
-                    self.error(path, "line %d: absolute link '%s'" % (number, target))
+                    self.error(path, "line %d: absolute link %s" % (number, where))
                     continue
                 if target.startswith("#") or SCHEME_RE.match(target):
                     continue
                 file_part = url_unquote(target.split("#", 1)[0])
                 if not file_part:
                     continue
-                destination = (path.parent / file_part).resolve()
+                # Judged by where the link lexically points; symbolic links
+                # on the way are not followed.
+                destination = Path(os.path.normpath(str(path.parent / file_part)))
                 if not _inside(destination, self.root):
-                    self.error(path, "line %d: link '%s' leaves the repository"
-                               % (number, target))
+                    self.error(path, "line %d: link leaves the repository %s"
+                               % (number, where))
                 elif boundary is not None and not _inside(destination, boundary):
                     self.error(path,
-                               "line %d: link '%s' leaves the skill directory, so "
-                               "it would break when the skill is copied"
-                               % (number, target))
-                elif not destination.exists():
-                    self.error(path, "line %d: broken link '%s'" % (number, target))
+                               "line %d: link leaves the skill directory, so it "
+                               "would break when the skill is copied %s"
+                               % (number, where))
+                elif self.linked(destination) or _any_link(self.root, destination):
+                    # Already reported as a link; exists() would follow it.
+                    continue
+                else:
+                    try:
+                        present = destination.exists()
+                    except OSError as exc:
+                        reason = exc.__class__.__name__
+                        if exc.strerror:
+                            reason += ": " + exc.strerror
+                        self.error(path, "line %d: link target cannot be checked "
+                                   "(%s) %s" % (number, reason, where))
+                        continue
+                    if not present:
+                        self.error(path, "line %d: broken link %s" % (number, where))
 
     def check_no_android_project(self):
         for path in self.walk():
@@ -503,18 +1130,174 @@ class Validator:
                            "Android/Gradle project file found; the toolkit must "
                            "not bundle an application")
 
+    # -- boundary audit ----------------------------------------------------
+    # Every rule here is a toolkit convention; no Claude Code documentation
+    # states them. Each message carries a rule id in parentheses.
+
+    def boundary_error(self, relative, rule, message, matched=None):
+        """Report a boundary finding unless the allowlist covers it."""
+        key = (relative, rule, fingerprint(matched) if matched else "")
+        if (rule.startswith("secret-") and key not in self.allowlist_used
+                and valid_reason(self.allowlist.get(key))):
+            self.allowlist_used.add(key)
+            return
+        self.error(self.root / relative, message)
+
+    def check_private_paths(self):
+        for relative in self.file_set.paths:
+            reason = private_path_reason(relative)
+            if reason:
+                self.boundary_error(relative, "private-path",
+                                    "private-only path (private-path: %s)" % reason)
+
+    def check_index(self):
+        for relative in self.file_set.unmerged:
+            self.error(self.root / relative,
+                       "unmerged index entry (index: resolve the conflict first)")
+
+    def read_working_copy(self, relative):
+        """Bytes of the working-tree file, or None when it is missing, not a
+        regular file or unreadable. Never follows a symbolic link, including
+        one on any parent directory (check_links has already reported it)."""
+        path = os.path.join(str(self.root), *relative.split("/"))
+        # lstat every actual component from the root rather than comparing
+        # spellings with recorded links: a case-insensitive filesystem lets
+        # docs/swapdir name the junction recorded as docs/SWAPDIR.
+        if self.linked(path) or _any_link(self.root, path):
+            return None
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return None
+            with open(path, "rb") as handle:
+                return handle.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # absent working copy: a staged-only file is fine
+        except OSError:
+            # Redacted: the rule and path only, never the exception text.
+            self.error(self.root / relative,
+                       "working copy cannot be read (read: the file was not "
+                       "scanned)")
+            return None
+
+    def check_secrets(self):
+        """Scan the staged blob (git mode) and the working copy of every
+        publishable path. A finding is reported once even when both copies
+        hold it."""
+        index = self.file_set.index or {}
+        oids = sorted({oid for mode, oid in index.values() if mode in REGULAR_FILE_MODES})
+        blobs = _read_blobs(self.root, oids) if oids else {}
+        for relative in self.file_set.paths:
+            sources = []
+            staged = None
+            entry = index.get(relative)
+            if entry is not None and entry[0] in REGULAR_FILE_MODES:
+                staged = blobs.get(entry[1])
+                if staged is None:
+                    self.error(self.root / relative,
+                               "staged copy cannot be read (index: the object is "
+                               "missing or git failed; it was not scanned)")
+                else:
+                    sources.append(staged)
+            working = self.read_working_copy(relative)
+            if working is not None and working != staged:
+                sources.append(working)
+            self.scan_for_secrets(relative, sources)
+
+    def scan_for_secrets(self, relative, sources):
+        reported, warned = set(), False
+        for data in sources:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                if not warned:
+                    self.warn(self.root / relative,
+                              "not scanned for secrets (not readable as UTF-8 text)")
+                    warned = True
+                continue
+            seen = {}  # occurrences counted within this source only
+            for number, line in enumerate(text.splitlines(), start=1):
+                for rule, description, pattern in SECRET_PATTERNS:
+                    for match in pattern.finditer(line):
+                        print_ = fingerprint(match.group(0))
+                        base = (rule, print_)
+                        seen[base] = seen.get(base, 0) + 1
+                        # The nth occurrence of a rule and fingerprint in the
+                        # staged and working copy is one finding wherever it
+                        # sits; repeats within one copy are separate findings.
+                        if (base, seen[base]) in reported:
+                            continue
+                        reported.add((base, seen[base]))
+                        self.boundary_error(
+                            relative, rule,
+                            "line %d: likely %s (%s, fingerprint %s)"
+                            % (number, description, rule, print_),
+                            match.group(0))
+
+    def check_distributable(self):
+        publishable = set(self.file_set.paths)
+        # Filesystem-discovered assets (catches ignored files a directory copy
+        # would include) plus index paths the same layout selects (catches a
+        # staged file that is missing on disk).
+        selected = {p for p in publishable if is_distributable_path(p)}
+        for relative in sorted(selected | set(distributable_files(self.root, self.links))):
+            parts = relative.split("/")
+            if parts[-1] in MAINTAINER_FILE_NAMES:
+                self.boundary_error(
+                    relative, "distributable",
+                    "maintainer-only or private file in a distributable asset "
+                    "(distributable: consumers would copy it)")
+            if parts[:2] == [".claude", "agents"] and (
+                    len(parts) != 3 or not parts[-1].endswith(".md")):
+                self.boundary_error(
+                    relative, "distributable",
+                    ".claude/agents/ holds only Markdown agent files "
+                    "(distributable: no subfolders or other file types)")
+            if relative not in publishable:
+                self.boundary_error(
+                    relative, "distributable",
+                    "would be copied with the asset but is not in the "
+                    "publishable file set (distributable: ignored or untracked "
+                    "files are never reviewed)")
+
+    def check_allowlist(self):
+        for key in sorted(self.allowlist):
+            relative, rule, print_ = key
+            label = rule + (" " + print_ if print_ else "")
+            if not rule.startswith("secret-"):
+                self.error(self.root / relative,
+                           "allowlist only covers secret-* rules (%s)" % label)
+            elif not valid_reason(self.allowlist[key]):
+                self.error(self.root / relative,
+                           "allowlist entry has no reason (%s)" % label)
+            elif key not in self.allowlist_used:
+                self.error(self.root / relative,
+                           "stale allowlist entry (%s); it suppresses nothing" % label)
+
     def run(self):
+        self.file_set = publishable_files(self.root)
+        if self.file_set.failure:
+            self.error(self.root, "git checkout cannot be audited from the "
+                       "index (%s); fix git or audit a clean archive instead"
+                       % self.file_set.failure)
+            return self.errors
+        self.check_links()
         self.check_required_files()
         skill_names = self.check_skills()
         self.check_agents(skill_names)
         self.check_markdown()
         self.check_no_android_project()
+        self.check_index()
+        self.check_private_paths()
+        self.check_secrets()
+        self.check_distributable()
+        self.check_allowlist()
         return self.errors
 
 
-def validate(root):
-    """Return (errors, warnings) for the toolkit at root."""
-    validator = Validator(root)
+def validate(root, allowlist=None):
+    """Return (errors, warnings) for the toolkit at root. allowlist replaces
+    BOUNDARY_ALLOWLIST when given (used by the tests)."""
+    validator = Validator(root, allowlist)
     validator.run()
     return validator.errors, validator.warnings
 
@@ -533,16 +1316,20 @@ def main(argv=None):
         print("usage error: root is not a directory: %s" % root, file=sys.stderr)
         return 2
 
-    errors, warnings = validate(root)
+    validator = Validator(root)
+    validator.run()
+    errors, warnings = validator.errors, validator.warnings
+    mode = validator.file_set.mode
     for message in warnings:
         print("WARN  %s" % message)
     for message in errors:
         print("ERROR %s" % message)
     if errors:
-        print("FAILED: %d structural error(s), %d warning(s)" % (len(errors), len(warnings)))
+        print("FAILED: %d structural error(s), %d warning(s), file set: %s"
+              % (len(errors), len(warnings), mode))
         return 1
-    print("OK: structural checks passed, %d warning(s). This does not verify "
-          "Claude discovery or Android builds." % len(warnings))
+    print("OK: structural checks passed, %d warning(s), file set: %s. This does "
+          "not verify Claude discovery or Android builds." % (len(warnings), mode))
     return 0
 
 

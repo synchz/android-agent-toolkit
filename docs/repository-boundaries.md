@@ -1,0 +1,105 @@
+# Repository boundaries
+
+What belongs in this public repository, what stays private, and what a
+consumer copies. This page is written for contributors and is meant to be
+usable on its own.
+
+## Three kinds of repository
+
+| Repository | Visibility | Contains |
+|---|---|---|
+| android-agent-toolkit (this one) | Public | Product-facing skills, agents and templates, the validator and its tests, public documentation and verification records |
+| A maintainer's private development workspace | Private, one per maintainer | Planning, roadmaps, internal prompts and agent workflows, personal hooks and settings, session transcripts, working notes |
+| Consumer Android apps, including the demonstration app | Separate, each with its own owner | Android code, the app's own `CLAUDE.md`, Gradle build, tests and application evidence |
+
+The toolkit never depends on the other two. It does not link to them, read
+from them or need access to them. Why the toolkit and the consumer apps are
+separate is recorded in
+[decisions/001-toolkit-and-consumer-separation.md](decisions/001-toolkit-and-consumer-separation.md).
+
+## Allowed public assets
+
+- Skills under `.claude/skills/<name>/` and agents under
+  `.claude/agents/<name>.md` that a consumer installs.
+- Text under `templates/` that a consumer merges into their own files.
+- The validator and its tests under `scripts/`.
+- Public documentation under `docs/`, including decisions and verification
+  records.
+- Repository files: `README.md`, `CLAUDE.md` (maintainer instructions for
+  this repository), `LICENSE`, `NOTICE`, `.gitignore`.
+- Product-facing hooks or settings, once a capability needs one. None exist
+  today. Adding the first one is a deliberate change to this page and to the
+  validator, not something to slip in with other work.
+
+## Private-only categories
+
+These never enter this repository, in any branch or commit:
+
+- planning documents, roadmaps and task lists;
+- internal prompts and agent workflows used to develop the toolkit;
+- personal or development hooks;
+- personal Claude Code settings (`.claude/settings.local.json`,
+  `.claude/settings.json` used for local work) and `CLAUDE.local.md`;
+- session transcripts and exported conversations;
+- unpublished notes, and anything that names an employer, a client or a
+  person who has not agreed to be named;
+- credentials of any kind: keys, tokens, passwords, keystores, signing
+  configuration, `.env` files and `local.properties`.
+
+Public files may say that a private workspace exists. They do not name it,
+link to it or describe its contents.
+
+## Distribution inclusion rules
+
+A consumer copies exactly:
+
+| Asset | How it is copied |
+|---|---|
+| One skill directory, `.claude/skills/<name>/` | Whole, including its `references/` folder |
+| One agent file, `.claude/agents/<name>.md` | As a single file |
+| `templates/consumer-claude-guidance.md` | Merged into the app's own `CLAUDE.md`, never copied over it |
+
+Nothing else is copied: not this repository's `CLAUDE.md`, `docs/`,
+`scripts/`, `.gitignore` or any other file under `templates/`. Everything a
+skill needs therefore has to live inside its own directory.
+
+The validator derives the distributable set from exactly this table. Every
+entry under a skill directory or `.claude/agents/` counts, including caches
+such as `__pycache__` and files that git ignores, because a copy of the
+directory takes them too. Any such file that is not in the publishable file
+set fails the check. The step-by-step procedure is in
+[installation.md](installation.md).
+
+## Standalone public development
+
+A contributor needs only a clone of this repository and Python 3.8 or newer.
+
+```
+git clone <toolkit-url>
+cd android-agent-toolkit
+python scripts/validate_toolkit.py
+python scripts/test_validate_toolkit.py
+```
+
+Use `py` in place of `python` on Windows if that is how Python is installed.
+No private repository, account, token, environment variable or network
+access is needed, and no third-party package is installed. Validating a git
+checkout needs git 2.45 or newer, because the validator passes
+`--no-lazy-fetch` to its git reads. An exported archive or plain directory
+needs no git; the structural checks also work on an unpacked archive.
+
+Runtime checks in a Claude Code session are described in
+[verification/smoke-test-architecture.md](verification/smoke-test-architecture.md)
+and need more than the structural checks:
+
+- a signed-in Claude Code installation;
+- a git checkout of the toolkit, because the procedure records a baseline with
+  git, so an unpacked archive cannot run it;
+- a fresh Claude Code session started from the toolkit root;
+- an empty scratch directory outside the toolkit.
+
+## Sensitive files
+
+If a credential is ever committed, even briefly or on a branch that was never
+pushed, treat it as compromised: revoke and rotate it first. Removing it from
+history is not a remedy, and this repository does not rewrite history.

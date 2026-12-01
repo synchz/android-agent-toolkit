@@ -28,6 +28,7 @@ CLAUDE.md                          maintainer instructions for this repository
   agents/
     android-architect.md           read-only specialist
 docs/                              this documentation
+  repository-boundaries.md         public, private and distributed content
 templates/
   consumer-claude-guidance.md      section to merge into an app's CLAUDE.md
 scripts/
@@ -36,6 +37,7 @@ scripts/
 docs/verification/
   bootstrap.md                     what was run, with results
   smoke-test-architecture.md       planning-only runtime test, not yet run
+  repository-boundaries.md         boundary audit record
 ```
 
 `.claude/skills/` and `.claude/agents/` hold the canonical assets. Everything
@@ -134,10 +136,49 @@ that breaks these.
 | Body is not empty; `tools`, when present, is not empty | Not addressed by the documentation |
 | A skill preloaded by an agent exists here | The documentation does not say what happens when it is missing |
 | Every supporting file in a skill directory is linked from `SKILL.md` | Claude loads supporting files only when the skill points to them |
-| Relative links resolve, stay in the repository and, for skill files, stay in the skill directory | A skill is installed by copying its directory alone |
+| Relative links resolve, stay in the repository and, for skill files, stay in the skill directory | A skill is installed by copying its directory alone. A finding gives the file, line, rule and a fingerprint of the link target, never the target itself |
 | No author-machine paths, no references to folders outside the repository, no example-app names in reusable assets | Portability and reuse |
 | No Gradle or Android manifest files | The toolkit does not bundle an app |
+| No symbolic links or submodules; the validator never follows them | A link can point outside the repository, so what it reads, and what a consumer copies, would not be what was reviewed. The link target is never printed |
 | YAML outside the subset the validator can read (nested mappings, flow mappings, anchors) | May be valid for Claude Code; the validator cannot tell, so it stops |
+| No private-only path in the publishable file set (personal settings, `CLAUDE.local.md`, env files, keystores, keys, `planning/`, unpublished `.claude/` content) | Keeps private material out of the public repository |
+| No likely secret in a publishable UTF-8 file (private key blocks, common token formats, credential field names, optionally prefixed, assigned a quoted or unquoted literal; detection is heuristic) | A path check cannot see a key pasted into a document. Findings print a fingerprint, never the value. No diagnostic prints a link target or a frontmatter value; frontmatter findings name the file, line and field |
+| Files a consumer copies hold no maintainer or private file, nothing but Markdown directly in `.claude/agents/`, and nothing ignored or outside the reviewed file set | Consumers copy whole skill directories and agent files, so what is there ships. The set is derived from the copy rules in [repository-boundaries.md](repository-boundaries.md): each skill directory, `.claude/agents/` and `templates/consumer-claude-guidance.md`, counting every entry including caches and ignored files |
+
+The boundary rules run on the publishable file set. In a git checkout that is
+tracked files plus untracked files that are not ignored, and the summary line
+says `file set: git`. With `--root` on a plain directory or archive (no `.git` entry), it
+is every file under the root except `.git` (cache directories such as
+`__pycache__` are audited), and the line
+says `file set: tree`. Ignored files are not audited in git mode, so a file
+such as `.env` fails only once it is tracked or force-added. In git mode the
+secret scan reads both the staged copy of each file and its working copy, so
+a secret that is staged but no longer on disk is still found. An unmerged
+index entry, or a staged copy that git cannot read, fails the run. Git reads
+run offline and ignore replacement objects, so a blob missing from a partial
+clone is reported instead of fetched, and a replacement ref cannot change
+what is scanned. This needs a git that supports these options
+(`--no-lazy-fetch` and `--no-replace-objects`, probed once at start); a git
+that rejects them, an index that cannot be listed, or a root with a `.git`
+entry that git refuses to inspect (for example an ownership check) is a
+validation error; the validator never falls back to tree mode there and does
+not bypass git's ownership check. A `.git` entry that is a symbolic link or
+junction is rejected before git runs. The validator runs one git executable,
+resolved from `PATH` once and used by its resolved absolute path; a git whose
+listing directory or link target is inside the audit root or the current
+directory is not run. A git that does not read the root's own `.git` and
+index (an inherited `GIT_DIR` or `GIT_INDEX_FILE`) is a validation error. A root with a `.git`
+entry and no git on `PATH` is a validation error too. Tree mode is used only
+when git is missing or unusable and the root has no `.git` entry, or the root
+is not the top of a work tree (a standalone directory or an archive).
+
+A secret finding can be accepted with one exact entry in the in-code
+allowlist, `BOUNDARY_ALLOWLIST` in `scripts/validate_toolkit.py`, with a
+nonblank string reason. Only secret-* rules can be allowlisted, and an entry
+suppresses one match. An entry with no valid reason, for another rule, or that
+no longer matches a finding, fails. See [repository-boundaries.md](repository-boundaries.md) for the
+procedure and [verification/repository-boundaries.md](verification/repository-boundaries.md)
+for what was run.
 
 The frontmatter field lists and the rules above were taken from the complete
 skills and subagents pages. See [references.md](references.md).
@@ -149,7 +190,10 @@ It cannot check:
 - whether any Android project builds or runs;
 - YAML in general. It parses only simple keys, quoted or plain values, block
   scalars and lists. Nested mappings, such as a `hooks` block, are reported as
-  unsupported rather than validated.
+  unsupported rather than validated;
+- confidential prose, such as names of organisations or people;
+- secret formats the scan does not know, git history, and files outside the
+  repository.
 
 Claude Code ships its own check, `claude plugin validate <dir>`. On version
 2.1.316 it reported "Validation passed" for this repository's `.claude`
