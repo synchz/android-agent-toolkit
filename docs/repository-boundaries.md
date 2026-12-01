@@ -26,7 +26,8 @@ separate is recorded in
 - Public documentation under `docs/`, including decisions and verification
   records.
 - Repository files: `README.md`, `.claude/CLAUDE.md` (maintainer
-  instructions for this repository), `.claude-plugin/plugin.json`, `LICENSE`,
+  instructions for this repository), `.claude-plugin/plugin.json`,
+  `.claude-plugin/marketplace.json`, `LICENSE`,
   `NOTICE`, `.gitignore`.
 - Product-facing hooks or settings, once a capability needs one. None exist
   today. Adding the first one is a deliberate change to this page and to the
@@ -52,7 +53,15 @@ link to it or describe its contents.
 
 ## Distribution inclusion rules
 
-A consumer copies exactly:
+What a consumer copies depends on the install path. For a plugin install,
+Claude Code copies the plugin root into its cache; the audit of what lands
+there is recorded in
+[verification/plugin-distribution.md](verification/plugin-distribution.md).
+Observed: from a fresh clone the cache held exactly the tracked files; from a
+working copy it also held ignored `.pyc` files. Discovery only, no
+invocation.
+
+For manual copy, a consumer copies exactly:
 
 | Asset | How it is copied |
 |---|---|

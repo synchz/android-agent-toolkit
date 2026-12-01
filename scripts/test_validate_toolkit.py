@@ -187,7 +187,8 @@ def _reject_linked_source(root, relative):
 # (which in tree mode includes ignored local files such as
 # .claude/settings.local.json).
 MANIFEST_FILES = (".gitattributes", ".gitignore", ".claude/CLAUDE.md",
-                  ".claude-plugin/plugin.json", "CONTRIBUTING.md",
+                  ".claude-plugin/plugin.json",
+                  ".claude-plugin/marketplace.json", "CONTRIBUTING.md",
                   "LICENSE", "NOTICE", "README.md")
 MANIFEST_DIRECTORIES = (".claude/skills", ".claude/agents", "docs", "scripts",
                         "templates")
@@ -2246,6 +2247,239 @@ class PluginManifestCase(FixtureBase):
         self.set_manifest(agents=["./.claude/agents/android-architect.md",
                                   "./README.md"])
         self.assert_rejected("'agents' entries must be .md files")
+
+    def test_homepage_not_https(self):
+        for key in ("homepage", "repository"):
+            with self.subTest(key=key):
+                self.fresh_fixture()
+                self.set_manifest(**{key: "http://example.com/x"})
+                self.assert_rejected("[toolkit] " + MANIFEST + ": '%s' must be "
+                                     "a string starting with 'https://'" % key)
+
+    def test_homepage_not_string(self):
+        self.set_manifest(homepage=3)
+        self.assert_rejected("'homepage' must be a string")
+
+    def test_real_manifest_has_homepage_and_repository(self):
+        data = self.manifest()
+        self.assertTrue(data["homepage"].startswith("https://"))
+        self.assertTrue(data["repository"].startswith("https://"))
+        self.assertEqual(self.errors(), [])
+
+
+MARKETPLACE = ".claude-plugin/marketplace.json"
+
+
+class MarketplaceCase(FixtureBase):
+    """Marketplace manifest loading, fields and the root-plugin rule."""
+
+    def marketplace(self):
+        return json.loads((self.fixture / MARKETPLACE).read_text(encoding="utf-8"))
+
+    def set_marketplace(self, **changes):
+        data = self.marketplace()
+        for key, value in changes.items():
+            if value is DROP:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        self.write(MARKETPLACE, json.dumps(data, indent=2) + "\n")
+
+    def set_entry(self, **changes):
+        data = self.marketplace()
+        for key, value in changes.items():
+            if value is DROP:
+                data["plugins"][0].pop(key, None)
+            else:
+                data["plugins"][0][key] = value
+        self.write(MARKETPLACE, json.dumps(data, indent=2) + "\n")
+
+    def raw(self):
+        return (self.fixture / MARKETPLACE).read_text(encoding="utf-8")
+
+    def assert_tag(self, tag, fragment):
+        self.assert_rejected("[%s] %s: %s" % (tag, MARKETPLACE, fragment))
+        other = "toolkit" if tag == "claude" else "claude"
+        self.assertFalse(any(e.startswith("[%s] %s" % (other, MARKETPLACE))
+                             and fragment in e for e in self.errors()))
+
+    def test_real_marketplace_is_valid(self):
+        self.assertEqual(self.errors(), [])
+
+    def test_missing_file(self):
+        (self.fixture / MARKETPLACE).unlink()
+        self.assert_rejected(MARKETPLACE + ": required file is missing")
+
+    def test_invalid_json(self):
+        self.write(MARKETPLACE, "{not json")
+        self.assert_tag("claude", "not valid JSON")
+
+    def test_non_object(self):
+        self.write(MARKETPLACE, "[]\n")
+        self.assert_tag("claude", "must be a JSON object")
+
+    def test_duplicate_key(self):
+        text = self.raw().replace('"name":', '"name": "x",\n  "name":', 1)
+        self.write(MARKETPLACE, text)
+        self.assert_tag("toolkit", "duplicate JSON object key")
+
+    def test_nan_constant(self):
+        text = self.raw().replace('"name":', '"x": NaN, "name":', 1)
+        self.write(MARKETPLACE, text)
+        self.assert_tag("toolkit", "JSON constant NaN is not allowed")
+
+    def test_entry_description_must_be_nonblank_string(self):
+        for value in (None, {}, 5, "  "):
+            with self.subTest(value=value):
+                self.set_entry(description=value)
+                self.assert_tag(
+                    "toolkit",
+                    "plugin entry 'description' must be a nonblank string")
+
+    def test_top_level_description_must_be_nonblank_string(self):
+        for value in (None, {}):
+            with self.subTest(value=value):
+                self.set_marketplace(description=value)
+                self.assert_tag("toolkit",
+                                "'description' must be a nonblank string")
+
+    def test_missing_name(self):
+        self.set_marketplace(name=DROP)
+        self.assert_tag("claude", "'name' is required")
+
+    def test_blank_name(self):
+        self.set_marketplace(name="  ")
+        self.assert_tag("claude", "'name' is required")
+
+    def test_bad_name(self):
+        self.set_marketplace(name="Bad_Name")
+        self.assert_tag("toolkit", "'name' must be lowercase")
+
+    def test_name_with_trailing_newline(self):
+        self.set_marketplace(name="android-agent-toolkit\n")
+        self.assert_tag("toolkit", "'name' must be lowercase")
+
+    def test_missing_owner(self):
+        self.set_marketplace(owner=DROP)
+        self.assert_tag("claude", "'owner' must be an object")
+
+    def test_missing_owner_name(self):
+        self.set_marketplace(owner={})
+        self.assert_tag("claude", "'owner' must be an object")
+
+    def test_unknown_owner_key(self):
+        self.set_marketplace(owner={"name": "x", "email": "y"})
+        self.assert_tag("toolkit", "unknown key")
+
+    def test_missing_plugins(self):
+        self.set_marketplace(plugins=DROP)
+        self.assert_tag("claude", "'plugins' must be a list")
+
+    def test_plugins_not_a_list(self):
+        self.set_marketplace(plugins={})
+        self.assert_tag("claude", "'plugins' must be a list")
+
+    def test_empty_plugins(self):
+        self.set_marketplace(plugins=[])
+        self.assert_tag("toolkit", "'plugins' must list exactly one plugin")
+
+    def test_two_entries(self):
+        entry = self.marketplace()["plugins"][0]
+        self.set_marketplace(plugins=[entry, dict(entry)])
+        self.assert_tag("toolkit", "'plugins' must list exactly one plugin")
+
+    def test_entry_not_object(self):
+        self.set_marketplace(plugins=["x"])
+        self.assert_tag("claude", "each 'plugins' entry must be an object")
+
+    def test_missing_entry_name(self):
+        self.set_entry(name=DROP)
+        self.assert_tag("claude", "plugin entry 'name' is required")
+
+    def test_missing_entry_source(self):
+        self.set_entry(source=DROP)
+        self.assert_tag("claude", "plugin entry 'source' is required")
+
+    def test_missing_entry_description(self):
+        self.set_entry(description=DROP)
+        self.assert_tag("toolkit", "plugin entry 'description' is required")
+
+    def test_source_without_dot_slash(self):
+        self.set_entry(source="other")
+        self.assert_tag("claude", "plugin entry 'source' must start with './'")
+
+    def test_source_with_dotdot(self):
+        self.set_entry(source="./../x")
+        self.assert_tag("claude", "plugin entry 'source' must not contain '..'")
+
+    def test_source_not_the_root_plugin(self):
+        self.write("other/.claude-plugin/plugin.json", "{}\n")
+        self.set_entry(source="./other/")
+        self.assert_tag("toolkit", "plugin entry 'source' must be './'")
+
+    def test_object_source_rejected(self):
+        self.set_entry(source={"source": "github", "repo": "x/y"})
+        self.assert_tag("toolkit", "plugin entry 'source' must be './'")
+
+    def test_source_missing_directory(self):
+        self.set_entry(source="./missing/")
+        self.assert_tag("toolkit", "plugin entry 'source' does not contain "
+                        ".claude-plugin/plugin.json")
+
+    def test_nul_in_source(self):
+        self.set_entry(source="./\x00")
+        self.assert_tag("toolkit", "plugin entry 'source' contains a null")
+
+    def test_entry_name_differs_from_plugin_json(self):
+        self.set_entry(name="other-name")
+        self.assert_tag("toolkit", "plugin entry 'name' must equal the plugin.json "
+                        "'name'")
+
+    def test_unknown_top_level_key(self):
+        self.set_marketplace(unexpected="x")
+        self.assert_tag("toolkit", "unknown key")
+
+    def test_unknown_entry_key(self):
+        self.set_entry(unexpected="x")
+        self.assert_tag("toolkit", "unknown key")
+
+
+class PackageAuditCase(unittest.TestCase):
+    """Static check of the real repository's publishable file set.
+
+    This covers the files git tracks and the validator would publish. It does
+    not install the plugin; the comparison of an actual Claude Code plugin
+    install against the tracked files is recorded separately in
+    docs/verification/plugin-distribution.md.
+    """
+
+    def paths(self):
+        with scrubbed_git_environ():
+            return validate_toolkit.publishable_files(ROOT).paths
+
+    def test_expected_files_are_publishable(self):
+        paths = set(self.paths())
+        for relative in (MANIFEST, MARKETPLACE, ".claude/CLAUDE.md", SKILL,
+                         SKILL_REF, AGENT):
+            self.assertIn(relative, paths)
+
+    def test_no_listed_path_is_private(self):
+        for relative in self.paths():
+            with self.subTest(relative=relative):
+                self.assertIsNone(validate_toolkit.private_path_reason(relative))
+
+    def test_claude_directory_holds_only_public_assets(self):
+        for relative in self.paths():
+            if relative.startswith(".claude/"):
+                self.assertTrue(
+                    relative == ".claude/CLAUDE.md"
+                    or relative.startswith((".claude/skills/", ".claude/agents/")),
+                    relative)
+
+    def test_no_root_claude_md_or_duplicate_directories(self):
+        for relative in self.paths():
+            self.assertNotEqual(relative, "CLAUDE.md")
+            self.assertFalse(relative.startswith(("skills/", "agents/")), relative)
 
 
 class PluginStructureCase(FixtureBase):

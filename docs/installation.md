@@ -1,16 +1,94 @@
 # Installation
 
-Installation is manual and selective: you copy one skill directory and one
-agent file into your Android app's repository. There is no installer, plugin
-package or marketplace command.
+There are two ways to install the toolkit into an Android app:
 
-These steps have been written but not yet carried out against a real consumer
-project. See [status.md](status.md).
+1. **Local plugin install** from a local clone of the toolkit. This is the
+   first path, described in the next section.
+2. **Manual copy** of one skill directory and one agent file into the app's
+   repository. This is the second path, described from "What gets installed
+   (manual copy)" onward.
 
-Plugin installation has been assessed but is not offered yet. See
-[compatibility.md](compatibility.md).
+Evidence for each path is in [status.md](status.md).
 
-## What gets installed
+## Plugin install (local clone)
+
+`$TOOLKIT` is a clean local clone of this repository. `$APP` is your Android
+app repository. Add the marketplace from a clean clone: a working copy with
+untracked or ignored files has those files copied into the plugin cache too.
+Keep the clone in place while the plugin is installed, because the plugin
+loads from it.
+
+```bash
+cd "$APP"
+claude plugin marketplace add "$TOOLKIT" --scope local
+claude plugin install android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin list
+```
+
+How it works:
+
+- `.claude-plugin/marketplace.json` at the toolkit root lists one plugin,
+  with `source` set to `./`, the repository root itself.
+- Local scope records the marketplace and the plugin in
+  `$APP/.claude/settings.local.json`. That file is personal and is not
+  committed.
+- Claude Code loads the plugin in place from the clone and also writes a
+  copy into its plugin cache. What is copied is audited in
+  [verification/plugin-distribution.md](verification/plugin-distribution.md).
+- Names from a plugin are namespaced:
+  `android-agent-toolkit:android-select-architecture` and
+  `android-agent-toolkit:android-architect`.
+
+To confirm discovery, open Claude Code in `$APP` and ask which skills and
+subagent types are available. Expect the two namespaced names above.
+
+Observed: in a new empty workspace on Claude Code 2.1.332, both namespaced
+names were discovered after this install. Neither was invoked. Those runs,
+and the package audit in the same record, used toolkit revision `db11ee5`;
+later revisions were not installed or audited, and the plugin and
+marketplace manifests have not changed since. See
+[verification/plugin-distribution.md](verification/plugin-distribution.md).
+
+A remote marketplace from GitHub (`owner/repo`) was not run and is not
+documented here. Only Claude Code 2.1.332 was tested.
+
+Removal for the plugin path:
+
+```bash
+claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin marketplace remove android-agent-toolkit --scope local
+claude plugin list
+```
+
+Documented: without `--scope`, `marketplace remove` removes the
+marketplace from every settings scope, so keep `--scope local` if you also
+added it at user or project scope. The recorded runs used the command
+without `--scope`, in a workspace where only the local scope declared it;
+the `--scope local` form was not run.
+
+Leftovers observed after the recorded uninstall and marketplace removal runs
+(which removed the marketplace without `--scope`):
+
+- The cached copy of the plugin stays, marked as orphaned, under the Claude
+  plugins cache, by default `~/.claude/plugins/cache/android-agent-toolkit/`.
+  Documented: Claude Code removes it 14 days later, while at least one other
+  plugin is installed. You can also delete that folder by hand.
+- `$APP/.claude/settings.local.json` may stay, with empty `enabledPlugins`
+  and `extraKnownMarketplaces` entries. It is personal and not committed.
+
+Updating the plugin was not run: neither `claude plugin update` nor a
+reinstall from a newer toolkit revision has been tried.
+
+## Do not install both ways
+
+A project copy of the agent at `.claude/agents/android-architect.md` shadows
+the plugin agent (Documented), and the skill could then be listed under
+both names. Pick one path per app.
+
+## What gets installed (manual copy)
+
+This section and the ones after it describe the manual-copy path. Its steps
+have been written but not yet carried out against a real consumer project.
 
 | Source in the toolkit | Destination in your app |
 |---|---|
@@ -23,10 +101,6 @@ file, `.claude/CLAUDE.md`, `docs/`, `scripts/` or `.gitignore` into your app. Th
 
 The agent preloads the skill, so install both. If you install only the skill,
 it works on its own. Installing only the agent is not supported.
-
-The repository root also carries a plugin manifest
-(`.claude-plugin/plugin.json`). Plugin installation steps are not documented
-yet; manual copy above remains the documented path.
 
 ## Before you copy
 
@@ -107,9 +181,9 @@ Both scripts refuse to overwrite. Neither touches your `CLAUDE.md`,
 3. **Confirm discovery.** In Claude Code, opened in your app repository:
 
    - type `/android-select-architecture` and confirm it is offered in the
-     slash-command menu;
+     slash-command menu (plain name for manual copy);
    - ask "Which subagents are available in this project?" and confirm
-     `android-architect` is listed.
+     `android-architect` is listed (plain name for manual copy).
 
    If either is missing, the files are not installed correctly for your
    Claude Code version. Do not proceed as though they were.
