@@ -147,6 +147,8 @@ trying a plugin install.
 
 ## Review and test record (F01.03, 2026-12-01)
 
+### Earlier run (not this head)
+
 - CodeRabbit CLI review of the committed changes against `beta`
   (`coderabbit review --committed --base beta`): no findings across the
   7 changed files.
@@ -156,5 +158,33 @@ trying a plugin install.
 - `python scripts/validate_toolkit.py`: structural checks passed with 0
   warnings on both Python versions. This does not verify Claude discovery or
   Android builds.
-- The error lines printed during the test run come from negative test cases
-  that expect the validator to fail.
+- The error lines printed during the test run come from tests that expect
+  the validator to fail.
+
+### 2026-12-01, 5:24-5:27 PM IST, head `eb72056fe5f37714ca53ab872dca1514757a75d7`
+
+Run from the repository root. Exit codes are from that run.
+
+- `coderabbit review --committed --base beta --plain`: exit 0. 7 files
+  reviewed. 1 minor finding, that this record did not include the commands
+  and exit codes. That finding is addressed by this section. The review was
+  not posted to the pull request.
+- `python3.13 -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code -v`:
+  exit 0. Ran 174 tests, OK (155 in `scripts/test_validate_toolkit.py` and
+  19 in `scripts/test_check_claude_code.py`).
+- `python3.11 -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code -v`:
+  exit 0. Ran 174 tests, OK.
+- `python3.13 scripts/validate_toolkit.py`: exit 0.
+  `OK: structural checks passed, 0 warning(s), file set: git.`
+- `python3.11 scripts/validate_toolkit.py`: exit 0. Same OK line.
+- During each unittest run, four `ERROR [toolkit] .: git checkout cannot be
+  audited from the index` / `FAILED: 1 structural error(s)` pairs print after
+  `OK`. They are stdout from four passing tests that call
+  `validate_toolkit.main` on a temporary fixture and assert exit 1. They are
+  not a validation of this checkout. The two `validate_toolkit.py` commands
+  above are the checkout validation.
+
+Not run on this head: Claude Code discovery of this repository as a plugin
+root, Android builds, `--profile directory`, `claude plugin eval`, and hooks,
+MCP servers and commands. A `+build` version suffix such as `2.1.332+abc` is
+still treated as untested (exit 1).
