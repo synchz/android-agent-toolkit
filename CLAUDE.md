@@ -59,7 +59,7 @@ that exist.
 
 ## Validation
 
-Requires Python 3.8 or newer, standard library only. Run from the repository
+Requires Python 3.11 or newer, standard library only. Run from the repository
 root before proposing a commit:
 
 ```
