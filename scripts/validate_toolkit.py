@@ -49,7 +49,8 @@ Toolkit conventions checked (stricter than Claude Code):
       'skills' and 'agents' are required: 'skills' is ./.claude/skills/ and
       'agents' lists every .claude/agents/*.md once; the manifest has no
       duplicate object keys and no NaN/Infinity constants; 'homepage' and
-      'repository', when present, are https:// strings
+      'repository', when present, are strings that start with https:// (a
+      prefix check only, not a URL parse)
     - marketplace (.claude-plugin/marketplace.json): only known keys; name
       follows the naming convention; exactly one plugin entry whose name is
       the plugin.json name, whose source is exactly './' (the repository-root
@@ -1173,6 +1174,8 @@ class Validator:
         elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
                        "single hyphens")
+        # Toolkit convention: a prefix check for 'https://' only. The value
+        # is not parsed as a URL.
         for key in ("homepage", "repository"):
             if key in data and (not isinstance(data[key], str)
                                 or not data[key].startswith("https://")):
