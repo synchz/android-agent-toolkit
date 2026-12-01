@@ -37,13 +37,20 @@ progress, and ask for all of them in one message.
 
 ## Rules and defaults
 
-Rules hold whichever variant is chosen. Defaults are recommendations that the
-user or the project can override; record the reason in the decision.
+Architecture rules apply to newly recommended structures. In an existing
+project, identify and report deviations without treating them as automatic
+reasons to restructure, and preserve accepted architecture decisions unless the
+user approves a justified change. Operational safeguards apply in every
+project. Defaults are recommendations that the user or the project can
+override; record the reason in the decision.
 
-Rules:
+Architecture rules:
 
 - The domain layer stays free of Android framework, Compose, Hilt modules, persistence and network types.
 - Feature code does not depend on data implementations or on other features.
+
+Operational safeguards:
+
 - Never hand-write or fabricate a Gradle wrapper.
 - Do not write versions from memory.
 - A check that did not run is never reported as passed.

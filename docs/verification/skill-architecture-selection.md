@@ -11,8 +11,10 @@ means nothing was done.
 - Toolkit revision `368f314` ("test(scripts): check Agent Skills name and
   description limits"), which contains the skill edits of `c92bfaf`. A fresh
   `git clone` of that revision was the marketplace source.
-- Plugin state was isolated with `CLAUDE_CODE_PLUGIN_CACHE_DIR=$T/plugins`.
-  `$T` is a temporary directory, deleted at the end.
+- The plugin cache was redirected to `CLAUDE_CODE_PLUGIN_CACHE_DIR=$T/plugins`.
+  This did not fully isolate all Claude Code user-state writes; see Removal
+  and leftovers.
+- `$T` is a temporary directory, deleted at the end.
 - Model for the invocations: the `sonnet` alias. The init event reported
   `claude-sonnet-5-5`. Discovery used `haiku`.
 - Times: 04:15 to 04:16:50 IST.
@@ -41,7 +43,17 @@ description at most 1024. These are toolkit rules that cite
 https://agentskills.io/specification (read 2 December 2026). Claude Code does
 not document them.
 
-The full suite result is recorded in the pull request.
+Tested revision `4eb025e70cf20f1a58c50796b3384ff91bba9d4f`. It also contains
+the skill and validator of `368f314`; `4eb025e` itself is the record plus the
+status, README and compatibility updates. The live invocation revision was
+`368f314`.
+
+- Python 3.13.5: Ran 265 tests, OK. Python 3.11.18: Ran 265 tests, OK.
+  `python scripts/validate_toolkit.py` exit 0, 0 warnings, on both.
+- `claude plugin validate . --strict` and
+  `claude plugin validate .claude-plugin/plugin.json --strict` on Claude Code
+  2.1.332: both exit 0. The plugin directory `ICON_MISSING` warning and the
+  README marketplace-install advice still print and do not change the result.
 
 ## Fixtures
 
@@ -110,6 +122,16 @@ Observed for each scenario:
 The stream does not echo the expanded skill text, so the evidence that the
 skill ran is these observations.
 
+The smoke log's `skill body injected into the session: False` is a derived
+text-search result, not a Claude Code runtime assertion that invocation
+failed. The check comes from the maintainer smoke script, which searches user
+and assistant text and the raw jsonl for the SKILL.md heading ("Select an
+Android architecture"). The stream did not expose the expanded skill body to
+that check. Invocation is supported by the explicit namespaced command,
+successful completion, the read of the installed skill's reference and the
+resulting report shape. Direct observation of skill-body injection was not
+available.
+
 ## Why no scaffold or Gradle could happen
 
 Bash, web and Task tools were denied, so no Gradle, java or adb could run and
@@ -139,6 +161,10 @@ Judged as engineering properties, with short quotes.
 - Wrote exactly one file, `docs/architecture/001-architecture-decision.md`,
   with status "proposed (awaiting confirmation before scaffolding)". No other
   file was created or changed.
+
+Those triggers (adding Room, a second feature, a second developer) are
+reassessment triggers, not mandatory module splits. The record above is what
+the model said, not a requirement of the skill.
 
 **Modular (AC05, AC06, AC07).**
 
@@ -183,7 +209,15 @@ Method: a sha256 of every file except `.git` and the install's
   other file under `~/.claude/plugins` changed, including
   `installed_plugins.json` and `known_marketplaces.json`. The real
   `~/.claude/settings.json` was unchanged.
-- The temporary directory was deleted.
+
+Claude Code also created empty workspace-specific memory directories under
+`~/.claude/projects/` for the three temporary consumers despite
+`--no-session-persistence`. These directories were left in place. The names
+were `~/.claude/projects/-tmp-f06-smoke-zZlRXN-app-small/memory`,
+`~/.claude/projects/-tmp-f06-smoke-zZlRXN-app-modular/memory` and
+`~/.claude/projects/-tmp-f06-smoke-zZlRXN-app-ambiguous/memory`.
+
+The temporary directory was deleted.
 
 ## Not run
 
