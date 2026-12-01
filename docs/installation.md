@@ -17,12 +17,16 @@ Plugin installation has been assessed but is not offered yet. See
 | `.claude/skills/android-select-architecture/` (the whole directory, including `references/`) | `.claude/skills/android-select-architecture/` |
 | `.claude/agents/android-architect.md` | `.claude/agents/android-architect.md` |
 
-Nothing else is copied. In particular, do not copy the toolkit's `CLAUDE.md`,
-`docs/`, `scripts/` or `.gitignore` into your app. The reasons are in
+Nothing else is copied. In particular, do not copy the toolkit's maintainer
+file, `.claude/CLAUDE.md`, `docs/`, `scripts/` or `.gitignore` into your app. The reasons are in
 [repository-boundaries.md](repository-boundaries.md).
 
 The agent preloads the skill, so install both. If you install only the skill,
 it works on its own. Installing only the agent is not supported.
+
+The repository root also carries a plugin manifest
+(`.claude-plugin/plugin.json`). Plugin installation steps are not documented
+yet; manual copy above remains the documented path.
 
 ## Before you copy
 

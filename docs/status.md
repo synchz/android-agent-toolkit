@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 1 December 2026
+Last updated: 2 December 2026
 
 **Toolkit implemented; Android generation not yet verified.**
 
@@ -12,6 +12,7 @@ Last updated: 1 December 2026
 | `android-architect` agent | Yes | No | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
+| Plugin manifest (`.claude-plugin/plugin.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
 | Plugin loading (scratch copies, not this repository) | Not applicable | Discovery only, Claude Code 2.1.332; no invocation | Not applicable |
 
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
@@ -67,5 +68,6 @@ called verified.
 ## Not started
 
 Feature, persistence, unit-testing, UI-testing, device-verification, security
-and release capabilities; installer; plugin packaging (assessed, see
-[compatibility.md](compatibility.md); no manifest exists yet); hooks.
+and release capabilities; installer; plugin installation instructions (a
+manifest now exists, see [compatibility.md](compatibility.md); installation
+is not written up); hooks.
