@@ -3,8 +3,8 @@
 This is a template for an Android app repository that has installed assets
 from android-agent-toolkit. Merge the section below into the app's existing
 `CLAUDE.md`. Do not replace that file, and do not copy the toolkit's own
-maintainer `CLAUDE.md` into the app. If the app has no `CLAUDE.md`, create one
-with the app's own instructions and add this section to it.
+maintainer `.claude/CLAUDE.md` into the app. If the app has no `CLAUDE.md`,
+create one with the app's own instructions and add this section to it.
 
 Replace each `<placeholder>`. Delete lines that do not apply.
 

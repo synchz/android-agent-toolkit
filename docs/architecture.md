@@ -18,8 +18,10 @@ into a consumer app's `.claude/` folder. The reasons are in
 
 ```text
 README.md
-CLAUDE.md                          maintainer instructions for this repository
+.claude-plugin/
+  plugin.json                      plugin manifest, points at the .claude paths
 .claude/
+  CLAUDE.md                        maintainer instructions for this repository
   skills/
     android-select-architecture/
       SKILL.md                     the procedure
@@ -43,6 +45,11 @@ docs/verification/
 `.claude/skills/` and `.claude/agents/` hold the canonical assets. Everything
 a skill needs sits inside its own directory, so copying that directory is
 enough.
+
+The repository root is the plugin root. `.claude-plugin/plugin.json` points at
+the `.claude/skills/` directory and lists each agent file under
+`.claude/agents/`, so there is one canonical copy and no second
+`skills/` or `agents/` tree to keep in sync.
 
 ## Components and contracts
 
