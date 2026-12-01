@@ -12,6 +12,7 @@ Last updated: 1 December 2026
 | `android-architect` agent | Yes | No | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
+| Plugin loading (scratch copies, not this repository) | Not applicable | Discovery only, Claude Code 2.1.332; no invocation | Not applicable |
 
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
   nothing about whether the instructions work.
@@ -25,6 +26,14 @@ Commands, exit codes and environment are in
 [verification/bootstrap.md](verification/bootstrap.md). The boundary audit is
 recorded in
 [verification/repository-boundaries.md](verification/repository-boundaries.md).
+
+Plugin loading was tried on 1 December 2026 with copies of the assets in a
+scratch directory, not with this repository. A model's answer named the skill
+and agent when they were loaded as a plugin; neither was invoked. Commands and
+limits are in
+[verification/plugin-loading-smoke.md](verification/plugin-loading-smoke.md).
+Compatibility findings and the packaging recommendation are in
+[compatibility.md](compatibility.md).
 
 ## Pending checks
 
@@ -58,4 +67,5 @@ called verified.
 ## Not started
 
 Feature, persistence, unit-testing, UI-testing, device-verification, security
-and release capabilities; installer; plugin packaging; hooks.
+and release capabilities; installer; plugin packaging (assessed, see
+[compatibility.md](compatibility.md); no manifest exists yet); hooks.
