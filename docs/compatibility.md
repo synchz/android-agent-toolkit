@@ -2,8 +2,9 @@
 
 This page records what Claude Code supports for the assets in this toolkit,
 how each claim was checked, and what that means for packaging. It is an
-assessment for F01.03. It does not change the install path: manual copy is
-still the only offered one, see [installation.md](installation.md).
+assessment for F01.03. It does not change the install path: manual copy was
+then the only offered one. Install paths are now in
+[installation.md](installation.md).
 
 ## Sources and version
 
@@ -52,7 +53,7 @@ mean the asset was invoked. See the limits at the end of the smoke record.
 
 | Mechanism | Status for this toolkit |
 |---|---|
-| Project `.claude/` in the consumer repository (manual copy) | The offered install path. Discovery in a consumer project not yet run |
+| Project `.claude/` in the consumer repository (manual copy) | The second install path. Discovery in a consumer project not yet run |
 | `--plugin-dir <path>` | Observed to load a scratch copy. Session only |
 | Marketplace install from a local folder, scope `local` | Observed: add, install, list, discovery, uninstall, remove all exited 0 |
 | Marketplace from a remote source | Not run |
@@ -142,8 +143,9 @@ Consequences to settle in F01.04 and F01.05:
   `/android-agent-toolkit:android-select-architecture`. The manual install
   keeps the plain name. The guidance in
   [templates/consumer-claude-guidance.md](../templates/consumer-claude-guidance.md)
-  would need to cover both.
+  covers both; see also [installation.md](installation.md).
 - **Shadowing.** A consumer's project-level copy shadows the plugin agent.
+  See the template and [installation.md](installation.md).
 - **Repository root as plugin root.** The repository-root layout is accepted
   for now (maintainer review decision, 2026-12-01). A plugin install copies
   the plugin root into the cache, so the public `docs/` and `scripts/` are
@@ -163,3 +165,18 @@ Consequences to settle in F01.04 and F01.05:
 - **Preload.** Run case P3 before telling users the agent's preload works as a
   plugin.
 - **Validation.** Do not rely on `claude plugin validate` for frontmatter.
+
+### F01.05 local distribution
+
+- `marketplace.json` sits at the repository root under `.claude-plugin/`,
+  with `source` set to `./`. Documented: a relative source resolves from the
+  marketplace root, the directory containing `.claude-plugin/`, and `"./"`
+  is a plugin at the marketplace root (plugin-marketplaces and
+  plugins/marketplace-reference pages, read 2026-12-02).
+- Local install from this marketplace: Observed on Claude Code 2.1.332 in a
+  clean workspace, from a working copy and from a fresh clone. Install,
+  list, uninstall and marketplace removal all exited 0, and discovery named
+  both namespaced names. Discovery only, no invocation. See
+  [verification/plugin-distribution.md](verification/plugin-distribution.md).
+- Remote marketplace: not run.
+- Case P3 (agent preload as a plugin): still not run.

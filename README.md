@@ -89,8 +89,8 @@ be linked here once it exists and has been built.
   does not migrate legacy code.
 - The validator checks structure, metadata and local links. It says nothing
   about instruction quality or Android correctness.
-- Installation is manual. There is no installer, plugin package or
-  marketplace command.
+- Installation is a local plugin install from a clone or a manual copy; see
+  [docs/installation.md](docs/installation.md).
 - No hooks are shipped.
 
 ## Roadmap
