@@ -1260,6 +1260,8 @@ class Validator:
         elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
                        "single hyphens")
+        if "description" in data and not nonblank(data["description"]):
+            self.error(manifest, "'description' must be a nonblank string")
         owner = data.get("owner")
         if not isinstance(owner, dict) or not nonblank(owner.get("name")):
             self.error(manifest, "'owner' must be an object with a nonblank "
@@ -1299,6 +1301,9 @@ class Validator:
             if "description" not in entry:
                 self.error(manifest, "plugin entry 'description' is required "
                            "by this toolkit")
+            elif not nonblank(entry["description"]):
+                self.error(manifest, "plugin entry 'description' must be a "
+                           "nonblank string")
             if "source" not in entry:
                 self.error(manifest, "plugin entry 'source' is required",
                            CLAUDE)
