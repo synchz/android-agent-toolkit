@@ -25,16 +25,26 @@ import sys
 # Versions whose behaviour is recorded in docs/compatibility.md.
 TESTED_VERSIONS = ("2.1.332",)
 
-VERSION_RE = re.compile(r"^\s*(\d+)\.(\d+)\.(\d+)")
+VERSION_RE = re.compile(
+    r"\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)"
+    r"(?:\s+\(Claude Code\))?\s*")
 TIMEOUT_SECONDS = 15
 
 
 def parse_version(text):
-    """Return 'X.Y.Z' from the start of `text`, or None."""
-    match = VERSION_RE.match(text or "")
+    """Return the version token from the whole of `text`, or None.
+
+    The entire output must match: a semver-style core (X.Y.Z) with an optional
+    prerelease and build suffix, then an optional "(Claude Code)" label. The
+    token is returned with any suffix kept, so a prerelease never equals a
+    tested release. Any other text, such as a fourth number or a leading "v",
+    gives None.
+    """
+    match = VERSION_RE.fullmatch(text or "")
     if not match:
         return None
-    return ".".join(match.groups())
+    return match.group(1)
 
 
 def main(argv=None):
