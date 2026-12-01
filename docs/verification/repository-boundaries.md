@@ -9,9 +9,60 @@ check, and the boundaries document.
 were run. No Claude Code session discovered or invoked anything, and no
 Android project was built.
 
-## Latest full run: 8db64aa
+## Latest full run: 243bb51
 
-This is the current result. It was run after the fourth review pass listed below.
+This is the current result. It was run after the second architect re-review and two more automated review passes.
+
+| Item | Value |
+|---|---|
+| Date and time | 1 December 2026, 05:52 IST |
+| Operating system | Linux |
+| Git | 2.47.3 |
+| Pythons | 3.13.5 and 3.11.18 |
+
+| Check | Command | Exit | Result |
+|---|---|---|---|
+| Full suite, Python 3.13.5 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 0 | Ran 155 tests, OK |
+| Full suite, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | Ran 155 tests, OK |
+| Validator, Python 3.13.5 | `python3 scripts/validate_toolkit.py` | 0 | `file set: git`, 0 warnings |
+| Validator, Python 3.11.18 | same command with a Python 3.11 interpreter | 0 | `file set: git`, 0 warnings |
+
+A first full run at abff41b (05:51 IST) failed 2 tests on both Pythons:
+`test_staged_blob_read_is_offline_and_unreplaced` and
+`test_unsupported_git_read_options_fail_closed_in_a_checkout`. The tests counted
+the new rev-parse location checks as object reads. Commit 243bb51 fixed the test
+filters only, and the suite was then run again.
+
+### Changes since 8db64aa
+
+These changes came from a second architect re-review and two more automated
+review passes.
+
+- A confirmed git checkout fails closed (nonzero exit) instead of falling back
+  to tree mode when git is unavailable, cannot inspect it, lacks the safe read
+  options, or cannot list the index, and when inherited variables point git at
+  a different git dir or index.
+- Tree mode is used only for directories without a `.git` entry, such as
+  exported archives.
+- A `.git` entry that is a symlink or junction is rejected before git runs.
+- Git is launched from a resolved absolute path that is not inside the audited
+  root or the current directory.
+- Git pathnames keep their bytes.
+- Working-copy reads check real path components for links.
+- Markdown link checks skip destinations beneath reported links and report
+  unreadable ones.
+- Links under nested `.git` directories are reported.
+- An unlistable skills directory is reported instead of crashing.
+- Quoted placeholders must end at the closing quote.
+
+Checkout validation needs git 2.45 or newer.
+
+Not run for this entry: Python 3.8, Windows, continuous integration, and a live
+Claude Code session. Evidence level: structurally valid only.
+
+## Earlier run at 8db64aa (133 tests, kept as history)
+
+This run was made before the latest run above. It was run after the fourth review pass listed below.
 
 | Item | Value |
 |---|---|
@@ -78,8 +129,7 @@ test-helper changes could not be.
   occurrences are reconciled by rule and fingerprint, so one allowlist entry
   covers exactly one occurrence.
 - Git reads run with `--no-lazy-fetch` and `--no-replace-objects`. The
-  In a confirmed work tree, git not supporting them is a validation error,
-  not a fall back to tree mode.
+  and the validator falls back to tree mode when git does not support them.
 - Publishable files or directories that cannot be read, and non-regular files
   such as FIFOs, fail the audit.
 - Submodule (gitlink) directories are not walked.
