@@ -10,7 +10,7 @@ Exit codes:
        "ERROR [<source>] <path>: <message>"
     2  usage error (for example, the root directory does not exist)
 
-Requires Python 3.8+ and the standard library only.
+Requires Python 3.11+ and the standard library only.
 
 Every finding carries a source tag:
     [claude]   a documented Claude Code requirement or behaviour. Breaking it
