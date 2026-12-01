@@ -25,8 +25,9 @@ separate is recorded in
 - The validator and its tests under `scripts/`.
 - Public documentation under `docs/`, including decisions and verification
   records.
-- Repository files: `README.md`, `CLAUDE.md` (maintainer instructions for
-  this repository), `LICENSE`, `NOTICE`, `.gitignore`.
+- Repository files: `README.md`, `.claude/CLAUDE.md` (maintainer
+  instructions for this repository), `.claude-plugin/plugin.json`, `LICENSE`,
+  `NOTICE`, `.gitignore`.
 - Product-facing hooks or settings, once a capability needs one. None exist
   today. Adding the first one is a deliberate change to this page and to the
   validator, not something to slip in with other work.
@@ -59,7 +60,7 @@ A consumer copies exactly:
 | One agent file, `.claude/agents/<name>.md` | As a single file |
 | `templates/consumer-claude-guidance.md` | Merged into the app's own `CLAUDE.md`, never copied over it |
 
-Nothing else is copied: not this repository's `CLAUDE.md`, `docs/`,
+Nothing else is copied: not this repository's `.claude/CLAUDE.md`, `docs/`,
 `scripts/`, `.gitignore` or any other file under `templates/`. Everything a
 skill needs therefore has to live inside its own directory.
 

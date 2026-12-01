@@ -69,8 +69,8 @@ How the skill, the agent and your Claude session relate is described in
   conflict handling, version recording and removal.
 - [templates/consumer-claude-guidance.md](templates/consumer-claude-guidance.md) -
   a section to merge into your app's existing `CLAUDE.md`. Do not replace your
-  file with it, and do not copy this repository's `CLAUDE.md`, which is for
-  toolkit maintainers.
+  file with it, and do not copy this repository's `.claude/CLAUDE.md`, which
+  is for toolkit maintainers.
 
 Contributors: branching and review rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 What belongs in this public repository and what stays private is described in
