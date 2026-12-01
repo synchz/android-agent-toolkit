@@ -34,6 +34,11 @@ on 2026-11-12):
     - SKILL.md under 500 lines is recommended (warning only)
     - .claude-plugin/plugin.json is a JSON object with a 'name'; every path in
       it is a string starting with './' (plugins reference, read 2026-12-02)
+    - .claude-plugin/marketplace.json is a JSON object with a nonblank 'name',
+      an 'owner' object with a nonblank 'name' and a 'plugins' list; each
+      entry is an object with a nonblank 'name' and a 'source'; a string
+      source starts with './' and has no '..' segment (plugin marketplaces
+      reference, read 2026-12-02)
 
 Toolkit conventions checked (stricter than Claude Code):
     - required files exist
@@ -43,7 +48,15 @@ Toolkit conventions checked (stricter than Claude Code):
       refused); paths stay inside the root, have no '..', and exist; both
       'skills' and 'agents' are required: 'skills' is ./.claude/skills/ and
       'agents' lists every .claude/agents/*.md once; the manifest has no
-      duplicate object keys and no NaN/Infinity constants
+      duplicate object keys and no NaN/Infinity constants; 'homepage' and
+      'repository', when present, are strings that start with https:// (a
+      prefix check only, not a URL parse)
+    - marketplace (.claude-plugin/marketplace.json): only known keys; name
+      follows the naming convention; exactly one plugin entry whose name is
+      the plugin.json name, whose source is exactly './' (the repository-root
+      plugin), which has a description and whose source holds
+      .claude-plugin/plugin.json; no NUL in source; no duplicate object keys
+      and no NaN/Infinity constants
     - one canonical copy: no top-level skills/ or agents/ directory and no
       SKILL.md outside .claude/skills/<name>/
     - no CLAUDE.md at the plugin root (it is not loaded); maintainer
@@ -133,6 +146,7 @@ REQUIRED_FILES = [
     "NOTICE",
     ".claude/CLAUDE.md",
     ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
     ".gitignore",
     ".claude/skills/android-select-architecture/SKILL.md",
     ".claude/skills/android-select-architecture/references/clean-architecture.md",
@@ -1111,13 +1125,17 @@ class Validator:
             return None
         return path
 
-    def check_plugin_manifest(self):
-        manifest = self.root / ".claude-plugin" / "plugin.json"
+    def _load_manifest_json(self, manifest):
+        """Read a JSON manifest. Return the object, or None after reporting a
+        duplicate key or constant (toolkit), invalid JSON or a non-object
+        (claude). A missing or linked file returns None silently;
+        check_required_files reports it."""
         if not manifest.is_file() or self.linked(manifest):
-            return  # check_required_files reports a missing manifest
+            return None
         text = self.read(manifest)
         if text is None:
-            return
+            return None
+
         def reject_duplicates(pairs):
             seen = set()
             for key, _ in pairs:
@@ -1136,12 +1154,19 @@ class Validator:
                               parse_constant=reject_constant)
         except _ManifestJsonError as problem:
             self.error(manifest, str(problem))
-            return
+            return None
         except ValueError:
             self.error(manifest, "not valid JSON", CLAUDE)
-            return
+            return None
         if not isinstance(data, dict):
             self.error(manifest, "must be a JSON object", CLAUDE)
+            return None
+        return data
+
+    def check_plugin_manifest(self):
+        manifest = self.root / ".claude-plugin" / "plugin.json"
+        data = self._load_manifest_json(manifest)
+        if data is None:
             return
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
@@ -1149,6 +1174,13 @@ class Validator:
         elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
                        "single hyphens")
+        # Toolkit convention: a prefix check for 'https://' only. The value
+        # is not parsed as a URL.
+        for key in ("homepage", "repository"):
+            if key in data and (not isinstance(data[key], str)
+                                or not data[key].startswith("https://")):
+                self.error(manifest, "'%s' must be a string starting with "
+                           "'https://'" % key)
         for key in ("version", "description", "license"):
             value = data.get(key)
             if not isinstance(value, str) or not value.strip():
@@ -1209,6 +1241,109 @@ class Validator:
                         self.error(agents_dir / relative,
                                    "agent file is not listed in the plugin "
                                    "manifest 'agents'")
+
+    def check_marketplace(self):
+        manifest = self.root / ".claude-plugin" / "marketplace.json"
+        data = self._load_manifest_json(manifest)
+        if data is None:
+            return
+
+        def nonblank(value):
+            return isinstance(value, str) and bool(value.strip())
+
+        def unknown_keys(obj, allowed):
+            for key in sorted(obj):
+                if key not in allowed:
+                    self.error(manifest, "unknown key %s" % _field_label(key))
+
+        unknown_keys(data, {"name", "description", "owner", "plugins"})
+        name = data.get("name")
+        if not nonblank(name):
+            self.error(manifest, "'name' is required", CLAUDE)
+        elif not NAME_RE.fullmatch(name):
+            self.error(manifest, "'name' must be lowercase letters, digits and "
+                       "single hyphens")
+        if "description" in data and not nonblank(data["description"]):
+            self.error(manifest, "'description' must be a nonblank string")
+        owner = data.get("owner")
+        if not isinstance(owner, dict) or not nonblank(owner.get("name")):
+            self.error(manifest, "'owner' must be an object with a nonblank "
+                       "'name'", CLAUDE)
+        if isinstance(owner, dict):
+            unknown_keys(owner, {"name"})
+        plugins = data.get("plugins")
+        if not isinstance(plugins, list):
+            self.error(manifest, "'plugins' must be a list", CLAUDE)
+            return
+        if len(plugins) != 1:
+            self.error(manifest, "'plugins' must list exactly one plugin "
+                       "(toolkit convention)")
+
+        plugin_name = None
+        plugin_json = self.root / ".claude-plugin" / "plugin.json"
+        try:
+            if plugin_json.is_file() and not self.linked(plugin_json):
+                loaded = json.loads(self.read(plugin_json) or "")
+                if isinstance(loaded, dict):
+                    plugin_name = loaded.get("name")
+        except ValueError:
+            pass  # check_plugin_manifest reports it
+
+        for entry in plugins:
+            if not isinstance(entry, dict):
+                self.error(manifest, "each 'plugins' entry must be an object",
+                           CLAUDE)
+                continue
+            unknown_keys(entry, {"name", "source", "description"})
+            entry_name = entry.get("name")
+            if not nonblank(entry_name):
+                self.error(manifest, "plugin entry 'name' is required", CLAUDE)
+            elif plugin_name is not None and entry_name != plugin_name:
+                self.error(manifest, "plugin entry 'name' must equal the "
+                           "plugin.json 'name'")
+            if "description" not in entry:
+                self.error(manifest, "plugin entry 'description' is required "
+                           "by this toolkit")
+            elif not nonblank(entry["description"]):
+                self.error(manifest, "plugin entry 'description' must be a "
+                           "nonblank string")
+            if "source" not in entry:
+                self.error(manifest, "plugin entry 'source' is required",
+                           CLAUDE)
+                continue
+            source = entry["source"]
+            if not isinstance(source, str):
+                self.error(manifest, "plugin entry 'source' must be './' (the "
+                           "repository-root plugin)")
+                continue
+            usable = True
+            if not source.startswith("./"):
+                self.error(manifest, "plugin entry 'source' must start with "
+                           "'./'", CLAUDE)
+                usable = False
+            if ".." in source.replace("\\", "/").split("/"):
+                self.error(manifest, "plugin entry 'source' must not contain "
+                           "'..'", CLAUDE)
+                usable = False
+            if "\x00" in source:
+                self.error(manifest, "plugin entry 'source' contains a null "
+                           "character")
+                usable = False
+            if source != "./":
+                self.error(manifest, "plugin entry 'source' must be './' (the "
+                           "repository-root plugin)")
+            if not usable:
+                continue
+            path = Path(os.path.normpath(str(self.root / source)))
+            if not _inside(path, self.root):
+                self.error(manifest, "plugin entry 'source' leaves the "
+                           "repository")
+            elif self.linked(path) or _any_link(self.root, path):
+                self.error(manifest, "plugin entry 'source' goes through a "
+                           "link")
+            elif not (path / ".claude-plugin" / "plugin.json").is_file():
+                self.error(manifest, "plugin entry 'source' does not contain "
+                           ".claude-plugin/plugin.json")
 
     def check_duplicate_components(self):
         """One canonical copy of each component. Duplicate agent names are
@@ -1460,6 +1595,7 @@ class Validator:
         skill_names = self.check_skills()
         self.check_agents(skill_names)
         self.check_plugin_manifest()
+        self.check_marketplace()
         self.check_duplicate_components()
         self.check_markdown()
         self.check_no_android_project()

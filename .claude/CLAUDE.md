@@ -31,6 +31,9 @@ Never copy this file into a consumer project.
 - `.claude-plugin/plugin.json` - plugin manifest. The repository root is the
   plugin root; the manifest points at the `.claude/` paths above, so each
   asset has one copy. Its `agents` list must name every agent file.
+- `.claude-plugin/marketplace.json` - local marketplace. It lists one plugin
+  whose `source` is `./`, the repository root, so a local install uses the
+  same files. Keep its plugin `name` equal to the manifest `name`.
 - `.claude/CLAUDE.md` - this file. It lives here, not at the root, because
   Claude Code does not load a `CLAUDE.md` at a plugin root and
   `claude plugin validate` warns about one; Claude Code reads

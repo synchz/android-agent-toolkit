@@ -12,7 +12,8 @@ Last updated: 2 December 2026
 | `android-architect` agent | Yes | No | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
-| Plugin manifest (`.claude-plugin/plugin.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
+| Plugin manifest (`.claude-plugin/plugin.json`) and local marketplace (`.claude-plugin/marketplace.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
+| Local plugin install (clean consumer workspace) | Not applicable | Discovery only, Claude Code 2.1.332, clean workspace; no invocation | No |
 | Plugin loading (scratch copies, not this repository) | Not applicable | Discovery only, Claude Code 2.1.332; no invocation | Not applicable |
 
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
@@ -46,8 +47,11 @@ Compatibility findings and the packaging recommendation are in
    to a decision, delegation to the agent with its preloaded skill and output
    contract, and a case that should not get five modules. It generates no
    Android code.
-3. Installation into a consumer repository, following
-   [installation.md](installation.md), then discovery there.
+3. Install the toolkit in a real Android consumer repository, by the local
+   plugin path or by manual copy, following [installation.md](installation.md),
+   and check discovery there. Local plugin discovery in an empty workspace has
+   been observed. Manual-copy discovery has not been run, and neither has
+   discovery in a real Android app.
 4. A full run of the skill in the consumer repository, with Gradle results.
 
 ## Open decisions
@@ -68,6 +72,9 @@ called verified.
 ## Not started
 
 Feature, persistence, unit-testing, UI-testing, device-verification, security
-and release capabilities; installer; plugin installation instructions (a
-manifest now exists, see [compatibility.md](compatibility.md); installation
-is not written up); hooks.
+and release capabilities; installer; hooks. A remote marketplace install is
+not started either. The local-clone plugin install is written up in
+[installation.md](installation.md). Observed in a clean workspace on Claude
+Code 2.1.332: both namespaced names were discovered, with no invocation
+(see
+[verification/plugin-distribution.md](verification/plugin-distribution.md)).
