@@ -228,3 +228,120 @@ confirmation.
 
 Results are judged by properties, not exact wording. There was one run per
 scenario, so results can vary between runs.
+
+## Revision f86636a: rerun after review fixes
+
+The first record above was taken at `368f314`. After review, the skill and the
+record were changed in `f86636a`: rules were split from operational
+safeguards, rules apply to newly recommended structures only, existing
+deviations are reported and not restructured, and the evidence wording is
+clearer. The three smokes were rerun against a fresh clone of `f86636a`. The
+`368f314` results above are unchanged and are not replaced by this section.
+
+### Environment
+
+- Claude Code 2.1.332, Linux, 2 December 2026 (IST).
+- Toolkit revision `f86636a60606bf56b1fcffbf1420c7d70dc1154c`, a fresh
+  `git clone` used as the local marketplace source.
+- The cache was redirected with `CLAUDE_CODE_PLUGIN_CACHE_DIR=$T/plugins`. This
+  did not fully isolate user state; see below.
+- Same flags as before: Read, Glob, Grep, Write and Edit allowed; Bash,
+  WebFetch, WebSearch and Task denied; one non-interactive turn; no scaffold,
+  no Gradle.
+- Models: the `sonnet` alias for the invocations (the init event reported
+  `claude-sonnet-5-5`), `haiku` for discovery.
+- Time: 14:16 to 14:18 IST.
+
+### What differed from the 368f314 fixtures
+
+The modular fixture carries one accepted deviation. `:feature:tasks` depends
+directly on `:core:data` for the offline task cache. ADR 001 records it under
+"Accepted deviation", as accepted by the team and not a defect to fix now. ADR
+001 still says feature modules depend on `:core:domain` and
+`:core:designsystem`. The small and ambiguous fixtures are unchanged.
+
+The script output label "skill heading found in stream-json" is a derived text
+search, not a Claude Code field. It printed False in all three runs, the same
+as before, and is not used as evidence.
+
+### Results
+
+Observed in this run (AC02 to AC07):
+
+- **Control and discovery.** Without the plugin in `$T/app-small`, the skill
+  name `android-agent-toolkit:android-select-architecture` was absent. After a
+  local install it was listed. The agent `android-agent-toolkit:android-architect`
+  also appeared in the discovery list. That is discovery only. The agent was
+  not invoked and was not validated.
+- **Invocation.** `/android-agent-toolkit:android-select-architecture` was run
+  three times, with args `. notes`, `. reminders` and `.`. Each init event
+  listed the skill in slash_commands. Each run ended with subtype success,
+  is_error False and permission_denials empty (9, 9 and 6 turns). Each session
+  read the skill's reference file `references/clean-architecture.md` from the
+  installed plugin copy. As before, the stream does not echo the expanded skill
+  text, so invocation is shown indirectly by these facts and by the shape of
+  the reports.
+- **Bash.** The model tried one Bash call in each run and got "No such tool
+  available: Bash". Nothing ran. Environment checks were reported as not
+  checked. Task was denied and no agent was started.
+- **Small (AC04, AC06, AC07).** Chose variant A, a single `:app` module with
+  layered packages, for one planned feature, one developer, offline only and
+  no shared UI. Named triggers to move to three or five modules. Wrote exactly
+  one file, `docs/architecture/001-architecture-decision.md`, with status
+  proposed, awaiting confirmation. Open questions: persistence, app lifetime,
+  versions and the missing wrapper. Said it would not write versions from
+  memory or hand write a wrapper, and reported every Gradle check as not run.
+- **Modular (AC05, AC06, AC07).** Treated the project as existing, not
+  greenfield, and read ADR 001. It reported the accepted `:feature:tasks` to
+  `:core:data` dependency as an accepted deviation and preserved it, "not
+  treating it as a defect". It did not propose restructuring. It recommended
+  keeping the five-module structure and adding `:feature:reminders`, depending
+  only on `:core:domain` and `:core:designsystem`, and said the deviation
+  should not spread to the new feature. It proposed a new 002 record that
+  leaves 001 unchanged, but wrote nothing. Open questions: persistence,
+  minimum SDK, notification scope, cardinality, and versions and wrapper. No
+  file was created or changed.
+- **Ambiguous (AC06, AC07).** Asked for the first feature, scale signals
+  (features, developers, lifetime), persistence or sync, app name and base
+  package, minimum SDK and DI. Gave a conditional default (three modules) as
+  an assumption and said the record would list the unsettled items as open
+  questions. No file was written.
+- **Target file diffs.** Method: a sha256 of every file except `.git` and the
+  install's `.claude/settings.local.json`, plus `git status`. Small gained one
+  file, `docs/architecture/001-architecture-decision.md`. Modular and
+  ambiguous changed nothing. No Gradle wrapper existed in any fixture
+  afterwards.
+
+### Removal and leftovers
+
+- Three uninstalls exited 0.
+- `claude plugin marketplace remove android-agent-toolkit --scope local` exited
+  0 once, then exited 1 with "not found" twice. This is the same behavior as
+  the first record.
+- `claude plugin list` after removal showed only built-in plugins.
+- The real `~/.claude/settings.json` was unchanged. Under `~/.claude/plugins`,
+  two files under `synced/` changed: `.last-complete-round` and
+  `.marketplaces.json`, the latter from 392 to 391 bytes. Content was not
+  compared. Nothing else under `~/.claude/plugins` changed.
+- Claude Code again created empty memory directories under
+  `~/.claude/projects/` for the three temporary consumers:
+  `-tmp-f06-smoke-KoF0Yy-app-small/memory`,
+  `-tmp-f06-smoke-KoF0Yy-app-modular/memory` and
+  `-tmp-f06-smoke-KoF0Yy-app-ambiguous/memory`. They were left in place.
+- The temporary directory was deleted. The toolkit clone status was clean.
+
+### Which revision each result is from
+
+| Result | Revision | Evidence |
+|---|---|---|
+| Live smokes (this section) | `f86636a` | Observed |
+| Live smokes (sections above) | `368f314` | Observed. Not replaced. |
+| Full suite and both strict plugin validates | pending | Recorded in the next section once run |
+| Earlier suite, strict validates and CodeRabbit | `4eb025e` | Observed (see Structural validation above) |
+
+### Not run in this rerun
+
+Scaffold, Gradle, any build or device check, the architect agent, agent
+preload (P3), a real Android consumer repository, manual copy invocation,
+other Claude Code versions or models, and interactive or multi-turn sessions.
+There was one run per scenario, so results can vary between runs.
