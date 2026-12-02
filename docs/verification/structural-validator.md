@@ -90,9 +90,15 @@ Links and the root:
 
 - The root is resolved once. The paths below are judged against that result.
 - `_lexical_walk` classifies entries with `is_symlink`,
-  `is_dir(follow_symlinks=False)` and `lstat`, plus a junction check. A link is
-  listed, not descended. An entry that is neither a regular file nor a directory
-  is reported and not opened.
+  `is_dir(follow_symlinks=False)` and a stat that does not follow links, plus a
+  junction check in the path-based walk. A link is listed, not descended. An
+  entry that is neither a regular file nor a directory is reported and not
+  opened.
+- Where the platform supports it, the walk opens each directory relative to its
+  open parent descriptor with `O_NOFOLLOW`, so a directory swapped for a link
+  after classification is not descended. Elsewhere (Windows) the walk is by path
+  and does not detect such a swap. A walk that starts below the root opens its
+  starting directory by path, so only the last component is protected.
 - `linked` compares a path with the recorded links and then tests every
   component between the root and the path for a symbolic link or junction. The
   checks call it before a stat, read or open of a path under the root that did
@@ -170,7 +176,9 @@ The resulting behaviour was confirmed by inspection of the code.
   finding paths. The usage error for a root that is not a directory still prints
   the root as given.
 - Text output escapes characters that stdout cannot encode, such as those in an
-  undecodable file name.
+  undecodable file name, and control characters and line breaks in the path and
+  message. JSON output replaces lone surrogates with literal escapes, as
+  described in [validator-rules.md](../validator-rules.md).
 - When `check_skills` crashes, missing preloaded skills are not reported. When
   `check_secrets` crashes, stale allowlist entries are not reported. Both would
   depend on a result that does not exist.
@@ -181,9 +189,10 @@ The resulting behaviour was confirmed by inspection of the code.
 
 ## Evidence (Observed)
 
-- The 31 new tests (12 in ContractCase, 8 in LinkAndRootCase, 4 in
-  RuleRegistryCase, 7 in InternalErrorCase) were run on Python 3.13 with the new
-  test file against the validator at the base revision `c93d50f`. All 31 failed
+- The first 31 new tests (12 in ContractCase, 8 in LinkAndRootCase, 4 in
+  RuleRegistryCase, 7 in InternalErrorCase), as first committed in `b5ccd79`,
+  were run on Python 3.13 with the new test file against the validator at the
+  base revision `c93d50f`. All 31 failed
   or errored: 119 failures and 36 errors counting subtests, exit 1.
 - That result shows that the new tests do not pass on the old validator. It does
   not show that each tested behaviour was wrong there: a test also fails when

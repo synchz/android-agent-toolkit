@@ -3,9 +3,12 @@
 Every finding of `scripts/validate_toolkit.py` carries one of the rule IDs
 below. The IDs are stable: an ID is never renumbered or reused, and a retired ID
 stays reserved. The default text format prints one line for each finding and
-ends it with the rule ID. `--format json` prints one JSON document with the same
-findings sorted by path, rule ID, severity and message. Exit code 0 means no
-errors, 1 means one or more errors and 2 means a usage error. The tags have the
+ends it with the rule ID, showing control characters and line breaks as escapes.
+`--format json` prints one JSON document with the same findings sorted by path,
+rule ID, severity and message. In that document an undecodable file name byte is
+the literal text `\xNN` (two lowercase hex digits), and any other lone surrogate
+is the literal text `\uXXXX`. Exit code 0 means no errors, 1 means one or more
+errors and 2 means a usage error. The tags have the
 meaning given in the validator docstring: `[claude]` is a documented Claude Code
 requirement or behaviour, and `[toolkit]` is a convention of this repository.
 Where the table lists both tags, the finding itself shows which one applies.
