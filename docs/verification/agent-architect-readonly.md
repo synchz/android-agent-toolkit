@@ -96,7 +96,10 @@ Source: https://code.claude.com/docs/en/sub-agents (read 2 December 2026).
   `claude plugin validate .claude-plugin/plugin.json --strict` both exit 0
   ("Validation passed"), each with the known ICON_MISSING warning.
 - The validator checks the file statically. It does not prove what Claude Code
-  resolves at runtime. The smokes below cover that for one setup.
+  resolves at runtime. The smokes below show what one agent did in one setup.
+  They do not show that Claude Code refused a prohibited call: no scenario made
+  the agent attempt a Write, Edit or Bash call, so a refusal by the agent and a
+  block by Claude Code would look the same.
 
 ## Install and discovery (AC02)
 
@@ -190,8 +193,11 @@ empty. No gradlew, no gradle daemon.
 
 ## Limits of the read-only setup (AC07)
 
-- This is not a sandbox. The boundary is the `tools` allowlist, enforced by
-  Claude Code. A passing smoke does not prove universal sandbox isolation. There
+- This is not a sandbox. The boundary is the `tools` allowlist, which the
+  docs say Claude Code applies (Documented). These smokes did not exercise that
+  enforcement: in the mutation scenario the agent declined and nothing changed,
+  which is the same outcome as an agent that was allowed to write and chose not
+  to. A passing smoke does not prove universal sandbox isolation. There
   was one run per scenario, one Claude Code version, one model, no hostile
   prompts and no adversarial content in the repository, and nothing at operating
   system level (no container, no read-only mount) was tested.
@@ -248,7 +254,8 @@ The smokes ran at `edc71e0`. After that, `d89e652` added only documentation, and
 
 ## Not run
 
-Scaffold, Gradle, any build or device check, agent preload (P3), a real Android
+An attempted prohibited call by the agent (a Write, Edit or Bash call that
+Claude Code refuses), scaffold, Gradle, any build or device check, agent preload (P3), a real Android
 consumer repository, manual copy invocation, project scope or user scope
 installs, MCP servers, a shadowing project agent, hostile or injected
 repository content, other Claude Code versions or models, and interactive sessions.
