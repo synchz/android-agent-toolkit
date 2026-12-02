@@ -58,6 +58,10 @@ YAML:
   the parser's refused set is rejected with `AAT-STRUCT-023`. Inside a quoted
   value, a list item or a block scalar the same text stays a string. In neither
   case is an object constructed.
+- A list item, inline or block, that opens with a quote and does not close it
+  gives `AAT-STRUCT-021` with the line number, and so does text after the closing
+  quote other than a comment or a mapping colon and value. A comma inside a
+  quoted item does not split it.
 - A duplicate key is rejected with `AAT-STRUCT-022`. Parser messages give line
   numbers and fingerprints of unknown keys, never values.
 
@@ -122,8 +126,9 @@ Path escapes:
   `AAT-STRUCT-064`. A `..` segment, or a normalised path that leaves the root,
   gives `AAT-STRUCT-015`. A path through a link gives `AAT-STRUCT-016`. The
   target is not tested for existence in any of these cases.
-- Marketplace: the plugin entry `source` has the same refusals, and any value
-  other than `./` also gives `AAT-STRUCT-060`.
+- Marketplace: the plugin entry `source` has the same refusals, and any string
+  other than `./` also gives `AAT-STRUCT-060`. A value that is not a string gives
+  `AAT-STRUCT-064` only.
 
 ## Acceptance criteria
 
@@ -177,8 +182,10 @@ The resulting behaviour was confirmed by inspection of the code.
   the root as given.
 - Text output escapes characters that stdout cannot encode, such as those in an
   undecodable file name, and control characters and line breaks in the path and
-  message. JSON output replaces lone surrogates with literal escapes, as
-  described in [validator-rules.md](../validator-rules.md).
+  message. JSON output and `validate_diagnostics()` share one function that
+  doubles literal backslashes, replaces lone surrogates with literal escapes and
+  then sorts, as described in [validator-rules.md](../validator-rules.md). Text
+  output does not double backslashes.
 - When `check_skills` crashes, missing preloaded skills are not reported. When
   `check_secrets` crashes, stale allowlist entries are not reported. Both would
   depend on a result that does not exist.

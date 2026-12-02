@@ -259,6 +259,20 @@ class FixtureBase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    def write_undecodable(self, relative, name):
+        """Create an empty file whose name is the bytes name in the directory
+        relative, or skip where a 0xff byte has no surrogate or the name
+        cannot be created."""
+        if os.fsdecode(b"\xff") != "\udcff":
+            self.skipTest("0xff does not decode to a surrogate here")
+        directory = self.fixture / relative
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(os.path.join(os.fsencode(str(directory)), name), "wb"):
+                pass
+        except (OSError, ValueError):
+            self.skipTest("filesystem refuses the file name")
+
     def symlink(self, relative, target):
         """Create a symbolic link at relative pointing at target, or skip the
         test where the platform or account cannot create one."""
@@ -2561,6 +2575,23 @@ class MarketplaceCase(FixtureBase):
         self.set_entry(source={"source": "github", "repo": "x/y"})
         self.assert_tag("toolkit", "plugin entry 'source' must be './'")
 
+    def test_source_rule_ids(self):
+        path_rules = {"AAT-STRUCT-060", "AAT-STRUCT-064"}
+        for value, expected in [({}, {"AAT-STRUCT-064"}),
+                                (5, {"AAT-STRUCT-064"}),
+                                (None, {"AAT-STRUCT-064"}),
+                                ([], {"AAT-STRUCT-064"}),
+                                ("./other/", {"AAT-STRUCT-060"}),
+                                ("other", path_rules),
+                                ("./", set())]:
+            with self.subTest(source=value):
+                self.set_entry(source=value)
+                with scrubbed_git_environ():
+                    found, _ = validate_toolkit.validate_diagnostics(self.fixture)
+                self.assertEqual({d["ruleId"] for d in found
+                                  if d["path"] == MARKETPLACE
+                                  and d["ruleId"] in path_rules}, expected)
+
     def test_source_missing_directory(self):
         self.set_entry(source="./missing/")
         self.assert_tag("toolkit", "plugin entry 'source' does not contain "
@@ -2804,6 +2835,41 @@ class ContractCase(FixtureBase):
                 finally:
                     path.write_bytes(original)
 
+    def test_contract_yaml_list_item_quotes(self):
+        head = "---\nname: android-select-architecture\n"
+        tail = "description: A description.\n---\n\nBody.\n"
+        malformed = [
+            ('allowed-tools: ["Marker7Q]\n', 3),
+            ("allowed-tools: [Read, 'Marker7Q]\n", 3),
+            ('allowed-tools: ["Read, Marker7Q]\n', 3),
+            ('allowed-tools: ["Read"Marker7Q"]\n', 3),
+            ('allowed-tools: ["Marker7Q\\"]\n', 3),
+            ('allowed-tools:\n  - Read\n\n  - "Marker7Q\n', 6),
+            ("allowed-tools:\n  - 'Marker7Q\n", 4),
+        ]
+        for field, number in malformed:
+            with self.subTest(malformed=field):
+                self.write(SKILL, head + field + tail)
+                message = self.assert_finding("AAT-STRUCT-021", SKILL)
+                self.assertIn("'allowed-tools': line %d: quoted list item"
+                              % number, message)
+                self.assertNotIn("Marker7Q", message)
+        valid = [
+            ("[\"Read\", 'Glob', Grep]", ["Read", "Glob", "Grep"]),
+            ('["Bash(a, b)", Read]', ["Bash(a, b)", "Read"]),
+            ("[don't, Read]", ["don't", "Read"]),
+            ("['it''s', \"a\\\"b\"]", ["it''s", 'a\\"b']),
+            ('["", Read]', ["", "Read"]),
+            ("[]", []),
+            ("\n  - \"Read\"\n  - don't\n  - 'Glob'", ["Read", "don't", "Glob"]),
+            ('\n  - "Read" # note', ['"Read" # note']),
+        ]
+        for text, expected in valid:
+            with self.subTest(valid=text):
+                lines = ("allowed-tools: " + text).split("\n")
+                self.assertEqual(validate_toolkit.parse_simple_yaml(lines),
+                                 {"allowed-tools": expected})
+
     def test_contract_duplicate_component_ids(self):
         copy = ".claude/agents/second-agent.md"
         shutil.copy2(str(self.fixture / AGENT), str(self.fixture / copy))
@@ -2888,6 +2954,19 @@ class ContractCase(FixtureBase):
             direct, mode = validate_toolkit.validate_diagnostics(self.fixture)
         self.assertEqual(direct, findings)
         self.assertEqual(mode, json.loads(first.stdout)["fileSet"])
+        with self.subTest(case="undecodable name next to an ordinary one"):
+            self.write("docs/order/a.pem", "x\n")
+            self.write_undecodable("docs/order", b"\xff.pem")
+            found = json_findings(self.run_cli("--format", "json").stdout)
+            # Sorted as printed: the escape comes before the letter.
+            self.assertEqual([d["path"] for d in found
+                              if d["path"].startswith("docs/order/")
+                              and d["ruleId"] == "AAT-STRUCT-091"],
+                             ["docs/order/\\xff.pem", "docs/order/a.pem"])
+            with scrubbed_git_environ():
+                direct, _ = validate_toolkit.validate_diagnostics(self.fixture)
+            self.assertEqual(direct, found)
+            self.assertEqual(found, sorted(found, key=diagnostic_key))
 
     def test_contract_json_output(self):
         for broken in (False, True):
@@ -3320,12 +3399,7 @@ class InternalErrorCase(FixtureBase):
         self.assertNotIn("Traceback", result.stdout + result.stderr)
 
     def test_undecodable_file_name_does_not_crash_text_output(self):
-        directory = os.fsencode(str(self.fixture / "docs"))
-        try:
-            with open(os.path.join(directory, b"bad-\xff.pem"), "wb"):
-                pass
-        except (OSError, ValueError):
-            self.skipTest("filesystem refuses undecodable names")
+        self.write_undecodable("docs", b"bad-\xff.pem")
         for extra in ((), ("--format", "json")):
             result = self.run_cli(*extra)
             self.assertEqual(result.returncode, 1, result.stderr)
@@ -3353,6 +3427,25 @@ class InternalErrorCase(FixtureBase):
         self.assertEqual({d["path"] for d in found}, expected)
         self.assertEqual({d["message"] for d in found}, expected)
         self.assertEqual(found, sorted(found, key=diagnostic_key))
+
+    @unittest.skipIf(os.name == "nt", "a backslash separates paths on Windows")
+    def test_json_paths_with_an_escape_and_its_literal_text_differ(self):
+        self.write_undecodable("docs", b"bad-\xff.pem")
+        self.write_undecodable("docs", b"bad-\\xff.pem")
+        found = json_findings(self.run_cli("--format", "json").stdout)
+        self.assertEqual([d["path"] for d in found
+                          if d["ruleId"] == "AAT-STRUCT-091"],
+                         ["docs/bad-\\\\xff.pem", "docs/bad-\\xff.pem"])
+
+    def test_json_messages_with_an_escape_and_its_literal_text_differ(self):
+        def report(validator):
+            for message in ("\udcff", "\\xff", "\ud800", "\\ud800"):
+                validator.error(validator.root, message, rule="AAT-STRUCT-001")
+
+        with mock.patch.object(validate_toolkit.Validator, "check_index", report):
+            _, out, _ = self.run_main("--format", "json")
+        self.assertEqual({d["message"] for d in json_findings(out)},
+                         {"\\xff", "\\\\xff", "\\ud800", "\\\\ud800"})
 
     def test_control_characters_in_a_file_name_stay_on_one_line(self):
         name = "docs/a\nb\rc\td\x1be.pem"

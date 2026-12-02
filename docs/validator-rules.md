@@ -5,10 +5,14 @@ below. The IDs are stable: an ID is never renumbered or reused, and a retired ID
 stays reserved. The default text format prints one line for each finding and
 ends it with the rule ID, showing control characters and line breaks as escapes.
 `--format json` prints one JSON document with the same findings sorted by path,
-rule ID, severity and message. In that document an undecodable file name byte is
-the literal text `\xNN` (two lowercase hex digits), and any other lone surrogate
-is the literal text `\uXXXX`. Exit code 0 means no errors, 1 means one or more
-errors and 2 means a usage error. The tags have the
+rule ID, severity and message. In the paths and messages of that document a
+literal backslash is doubled (`\\`), then an undecodable file name byte becomes
+the literal text `\xNN` (two lowercase hex digits) and any other lone surrogate
+becomes the literal text `\uXXXX`. These are the decoded JSON strings, so a name
+that holds the text `\xff` stays distinct from one that holds the byte.
+`validate_diagnostics()` returns the same diagnostics in the same order. Exit
+code 0 means no errors, 1 means one or more errors and 2 means a usage error.
+The tags have the
 meaning given in the validator docstring: `[claude]` is a documented Claude Code
 requirement or behaviour, and `[toolkit]` is a convention of this repository.
 Where the table lists both tags, the finding itself shows which one applies.
@@ -28,7 +32,7 @@ Where the table lists both tags, the finding itself shows which one applies.
 | AAT-STRUCT-015 | error | claude or toolkit | A plugin or marketplace path has no `..` segment and stays inside the repository. | Use a path below the repository root. |
 | AAT-STRUCT-016 | error | toolkit | A plugin or marketplace path does not go through a link. | Use a path made of regular directories. |
 | AAT-STRUCT-020 | error | claude | Frontmatter opens on line 1 and is closed. | Put `---` on line 1 and again after the last field. |
-| AAT-STRUCT-021 | error | claude | Frontmatter lines can be parsed, quotes and lists are closed, and a value with a colon and a space is quoted. | Correct the line or quote the value. |
+| AAT-STRUCT-021 | error | claude | Frontmatter lines can be parsed, an inline list is closed, a value or list item that opens with a quote closes it, a quoted list item has no text after its closing quote other than a comment or a mapping colon and value, and a plain value has no colon followed by a space. | Correct the line, close the quote or quote the value. |
 | AAT-STRUCT-022 | error | claude | A frontmatter key appears once. | Remove the duplicate key. |
 | AAT-STRUCT-023 | error | toolkit | Frontmatter uses only the YAML subset that the validator reads, without tags or nested mappings. | Use a plain or quoted value, a block value or a list. |
 | AAT-STRUCT-024 | error | toolkit | Frontmatter uses only documented fields. | Correct or remove the field. |

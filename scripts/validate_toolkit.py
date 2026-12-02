@@ -401,6 +401,42 @@ def _unquote(value):
     return value
 
 
+# A complete quoted YAML scalar: \ escapes inside "...", '' inside '...'.
+QUOTED_SCALAR_RE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*\'''')
+# What may follow a quoted list item: nothing, a comment or a mapping colon.
+AFTER_QUOTED_RE = re.compile(r"\s*(?::.*|\s#.*)?$")
+
+
+def _split_flow_items(inner):
+    """The text of each item of an inline list. A comma inside a quoted item
+    does not split it."""
+    items, start = [], 0
+    while True:
+        first = start
+        while first < len(inner) and inner[first].isspace():
+            first += 1
+        quoted = QUOTED_SCALAR_RE.match(inner, first)
+        comma = inner.find(",", quoted.end() if quoted else first)
+        if comma < 0:
+            items.append(inner[start:])
+            return items
+        items.append(inner[start:comma])
+        start = comma + 1
+
+
+def _list_item(text, label, number):
+    """The value of a list item on file line number. An item that opens with a
+    quote must close it, with no other text behind it."""
+    text = text.strip()
+    if text[:1] in ("'", '"'):
+        quoted = QUOTED_SCALAR_RE.match(text)
+        if not quoted or not AFTER_QUOTED_RE.match(text, quoted.end()):
+            raise FrontmatterError(
+                "%s: line %d: quoted list item is not closed or has text after "
+                "its closing quote" % (label, number))
+    return _unquote(text)
+
+
 class _ManifestJsonError(Exception):
     """A plugin manifest JSON problem that is a toolkit convention."""
 
@@ -464,15 +500,17 @@ def parse_simple_yaml(lines):
         if raw == "" or re.match(r"^[>|][+-]?$", raw):
             block = []
             while i < len(lines) and (not lines[i].strip() or lines[i][0] in " \t"):
-                block.append(lines[i])
+                if lines[i].strip():
+                    block.append((i + 2, lines[i].strip()))
                 i += 1
-            items = [b.strip() for b in block if b.strip()]
+            items = [item for _, item in block]
             if raw:
                 data[key] = (" " if raw[0] == ">" else "\n").join(items)
             elif not items:
                 data[key] = ""
             elif all(item == "-" or item.startswith("- ") for item in items):
-                data[key] = [_unquote(item[1:]) for item in items]
+                data[key] = [_list_item(item[1:], label, number)
+                             for number, item in block]
             else:
                 raise FrontmatterError(
                     "%s: nested mappings are not supported by this validator" % label,
@@ -481,7 +519,9 @@ def parse_simple_yaml(lines):
             if not raw.endswith("]"):
                 raise FrontmatterError("%s: unterminated inline list" % label)
             inner = raw[1:-1].strip()
-            data[key] = [_unquote(p) for p in inner.split(",")] if inner else []
+            # i is already past this line, so its file line number is i + 1.
+            data[key] = [_list_item(p, label, i + 1)
+                         for p in _split_flow_items(inner)] if inner else []
         else:
             data[key] = _plain_scalar(raw, key)
     return data
@@ -1682,8 +1722,9 @@ class Validator:
                 continue
             source = entry["source"]
             if not isinstance(source, str):
-                self.error(manifest, "plugin entry 'source' must be './' (the "
-                           "repository-root plugin)", rule="AAT-STRUCT-060")
+                self.error(manifest, "plugin entry 'source' must be './', as a "
+                           "string (the repository-root plugin)",
+                           rule="AAT-STRUCT-064")
                 continue
             usable = True
             if not source.startswith("./"):
@@ -2026,17 +2067,22 @@ def validate(root, allowlist=None):
     return validator.errors, validator.warnings
 
 
-def sorted_diagnostics(diagnostics):
-    """The diagnostics in their fixed order."""
-    return sorted(diagnostics, key=lambda d: (d["path"], d["ruleId"],
-                                              d["severity"], d["message"]))
+def public_diagnostics(diagnostics):
+    """The diagnostics as validate_diagnostics returns them and --format json
+    prints them: path and message escaped, then sorted, so the escaped paths
+    are in order."""
+    escaped = [dict(found, path=_escape_public(found["path"]),
+                    message=_escape_public(found["message"]))
+               for found in diagnostics]
+    return sorted(escaped, key=lambda d: (d["path"], d["ruleId"],
+                                          d["severity"], d["message"]))
 
 
 def validate_diagnostics(root, allowlist=None):
-    """Return (sorted diagnostics, file set mode) for the toolkit at root."""
+    """Return (public diagnostics, file set mode) for the toolkit at root."""
     validator = Validator(root, allowlist)
     validator.run()
-    return sorted_diagnostics(validator.diagnostics), validator.file_set.mode
+    return public_diagnostics(validator.diagnostics), validator.file_set.mode
 
 
 # C0 controls, DEL, C1 controls and the Unicode line and paragraph separators:
@@ -2057,16 +2103,17 @@ def _escape_controls(text):
     return CONTROL_RE.sub(escape, text)
 
 
-def _escape_surrogates(text):
+def _escape_public(text):
     """text with each lone surrogate replaced by literal text, because strict
     JSON decoders reject it: \\xNN for an undecodable file name byte (U+DC80 to
-    U+DCFF), \\uXXXX for any other."""
+    U+DCFF), \\uXXXX for any other. A literal backslash is doubled first, so an
+    escape never equals a name that holds the same text."""
     def escape(match):
         code = ord(match.group(0))
         if 0xdc80 <= code <= 0xdcff:
             return "\\x%02x" % (code - 0xdc00)
         return "\\u%04x" % code
-    return SURROGATE_RE.sub(escape, text)
+    return SURROGATE_RE.sub(escape, text.replace("\\", "\\\\"))
 
 
 def _print_line(text):
@@ -2113,10 +2160,7 @@ def main(argv=None):
             "ok": not errors,
             "fileSet": mode,
             "summary": {"errors": len(errors), "warnings": len(warnings)},
-            # Escaped before sorting, so the printed paths are in order.
-            "diagnostics": sorted_diagnostics(
-                {key: _escape_surrogates(value) for key, value in found.items()}
-                for found in validator.diagnostics),
+            "diagnostics": public_diagnostics(validator.diagnostics),
         }, indent=2, sort_keys=True, ensure_ascii=True))
         return 1 if errors else 0
     for severity, label in (("warning", "WARN "), ("error", "ERROR")):
