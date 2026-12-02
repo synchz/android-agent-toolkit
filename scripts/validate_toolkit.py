@@ -666,10 +666,10 @@ def _inside(path, parent):
 
 # mode is "git" or "tree"; paths are sorted POSIX paths relative to the root.
 # In git mode, index maps each stage-0 index path to (mode, oid) and unmerged
-# lists paths that have a conflict stage. links lists index entries that are
-# symbolic links or submodules. All three are empty in tree mode. failure is a
-# redacted reason when the root is a git work tree whose index could not be
-# read; paths are then empty and validation must fail, never fall back. problems
+# lists paths that have a conflict stage. Both are empty in tree mode. links
+# lists index entries that are symbolic links or submodules or, in tree mode, the
+# links met while listing paths. failure is a redacted reason when the root is a
+# git work tree whose index could not be read; paths are then empty and validation must fail, never fall back. problems
 # holds the _lexical_walk problem triples met while listing paths in tree mode.
 FileSet = namedtuple("FileSet", "mode paths index unmerged links failure problems",
                      defaults=(None, (), (), None, ()))
@@ -744,6 +744,43 @@ def _lexical_relative(root, path):
         return None
     relative = relative.replace(os.sep, "/")
     return None if relative.split("/")[0] == ".." else relative
+
+
+def _start_parts(start):
+    """Components of start, a POSIX path below the root. Raises PathRefused,
+    before any access, unless every component is a plain name: O_NOFOLLOW does
+    not stop "..", and joining an absolute path discards the root."""
+    parts = start.split("/")
+    for name in parts:
+        # An absolute path has an empty first component.
+        if name in ("", ".", "..") or "\0" in name:
+            raise PathRefused("outside")
+        # Windows: separator, drive or stream, and names that consist of dots
+        # and spaces, which Windows can read as "..".
+        if os.sep != "/" and (os.sep in name or ":" in name
+                              or not name.strip(". ")):
+            raise PathRefused("outside")
+    return parts
+
+
+class RootReplaced(Exception):
+    """The root path no longer names the directory that was opened."""
+
+    def __init__(self):
+        super().__init__("root is no longer the opened directory")
+
+
+def _require_pinned_root(root, root_fd):
+    """Raise RootReplaced unless root still names the directory root_fd holds.
+    Without a descriptor there is nothing to compare."""
+    if root_fd is None:
+        return
+    try:
+        same = os.path.samestat(os.lstat(str(root)), os.fstat(root_fd))
+    except OSError:
+        same = False
+    if not same:
+        raise RootReplaced()
 
 
 @contextlib.contextmanager
@@ -847,12 +884,16 @@ def safe_read(root, path, root_fd=None):
 def list_directories(root, start, root_fd=None):
     """Sorted names of the directories directly in start, a POSIX path below
     root. Links are left out. Raises OSError or PathRefused when start cannot
-    be listed. See safe_read for what each platform guarantees."""
+    be listed, and PathRefused before any access when start is not a plain
+    path below root. See safe_read for what each platform guarantees."""
+    parts = _start_parts(start)
     with _pinned_root(root, root_fd) as top:
         if top is None:
-            target = os.path.join(str(root), *start.split("/"))
+            target = os.path.join(str(root), *parts)
+            if _any_link(root, target):
+                raise PathRefused("link")
         else:
-            target = _open_below(top, start.split("/"), DIRECTORY_OPEN_FLAGS)
+            target = _open_below(top, parts, DIRECTORY_OPEN_FLAGS)
         try:
             with os.scandir(target) as listing:
                 names = [entry.name for entry in listing]
@@ -897,10 +938,12 @@ def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
     from a pinned descriptor of base, without following a link, so a directory
     that is swapped for a link after it was classified is reported like any
     other link. When base itself cannot be reached this way, its problem or
-    link is recorded as "." and nothing is listed. The number of open
+    link is recorded as "." and nothing is listed. The path-based walk does
+    the same for a start that goes through a link. PathRefused is raised before
+    any access when start is not a plain path below root. The number of open
     descriptors does not grow with depth. An entry that is gone when its
     metadata is read is skipped."""
-    steps = [name for name in start.split("/") if name]
+    steps = _start_parts(start) if start else []
     files, links = [], []
 
     def problem(*found):
@@ -1027,7 +1070,11 @@ def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
     else:
         # No descriptor support (Windows): walk by path. A directory swapped
         # between its classification and its listing is not detected here.
-        pending = [(os.path.join(str(root), *steps), "")]
+        base = os.path.join(str(root), *steps)
+        pending = [(base, "")]
+        if _any_link(root, base):
+            links.append(".")
+            pending = []
         while pending:
             current, prefix = pending.pop()
             pending += [(os.path.join(current, name), prefix + name + "/")
@@ -1216,12 +1263,14 @@ def _git_files(root, root_fd=None):
     return FileSet("git", paths, index, tuple(sorted(unmerged)), tuple(sorted(links)))
 
 
-def _read_blobs(root, oids):
+def _read_blobs(root, oids, root_fd=None):
     """Map each oid to its object bytes, or to None when git cannot read it.
-    Uses one 'git cat-file --batch' process."""
+    Uses one 'git cat-file --batch' process. With root_fd, RootReplaced is
+    raised when root is not that directory before or after git ran."""
     found = {oid: None for oid in oids}
     if not oids:
         return found
+    _require_pinned_root(root, root_fd)
     git, _ = _resolve_git(root)
     if git is None:
         return found
@@ -1231,6 +1280,7 @@ def _read_blobs(root, oids):
             input=("\n".join(oids) + "\n").encode("ascii"), capture_output=True)
     except OSError:
         return found
+    _require_pinned_root(root, root_fd)
     if result.returncode != 0:
         return found
     data, position = result.stdout, 0
@@ -1261,16 +1311,20 @@ def publishable_files(root, root_fd=None):
     another repository) every file under root counts, as it would in a release
     archive, including cache directories. A git work tree whose index cannot
     be read gives a FileSet with failure set, never tree mode. root_fd is a
-    descriptor of root when the caller holds one.
+    descriptor of root when the caller holds one. root is then not resolved
+    again, and RootReplaced is raised when root is not that directory before
+    or after git ran.
     """
-    root = Path(root).resolve()
+    root = Path(root) if root_fd is not None else Path(root).resolve()
+    _require_pinned_root(root, root_fd)
     git_set = _git_files(root, root_fd)
+    _require_pinned_root(root, root_fd)
     if git_set is not None:
         return git_set
     problems = []
-    paths, _ = _lexical_walk(root, AUDIT_WALK_EXCLUDED, problems=problems,
-                             root_fd=root_fd)
-    return FileSet("tree", paths, {}, (), (), problems=tuple(problems))
+    paths, links = _lexical_walk(root, AUDIT_WALK_EXCLUDED, problems=problems,
+                                 root_fd=root_fd)
+    return FileSet("tree", paths, {}, (), tuple(links), problems=tuple(problems))
 
 
 # The one template a consumer merges, per docs/repository-boundaries.md.
@@ -1285,8 +1339,11 @@ def distributable_files(root, prune=(), root_fd=None):
     inside those directories, so caches, .git and ignored files count.
     Symbolic links are not followed; check_links reports them. Directories
     named in prune (root-relative POSIX paths of recorded submodules) are not
-    descended. root_fd is a descriptor of root when the caller holds one."""
-    root = Path(root).resolve()
+    descended. root_fd is a descriptor of root when the caller holds one. root
+    is then not resolved again, and RootReplaced is raised when root is not
+    that directory."""
+    root = Path(root) if root_fd is not None else Path(root).resolve()
+    _require_pinned_root(root, root_fd)
     found = []
     template = root / DISTRIBUTED_TEMPLATE
     if not _any_link(root, template) and template.is_file():
@@ -1307,7 +1364,9 @@ def distributable_files(root, prune=(), root_fd=None):
             continue
         inner = {p[len(start):] for p in prune if p.startswith(start)}
         found += [start + name for name
-                  in _lexical_walk(root, (), inner, start=start, root_fd=root_fd)[0]]
+                  in _lexical_walk(root, (), inner, start=start.rstrip("/"),
+                                   root_fd=root_fd)[0]]
+    _require_pinned_root(root, root_fd)
     return sorted(found)
 
 
@@ -1483,6 +1542,7 @@ class Validator:
         self.unwalked = set()  # links and entries the walk could not read
         self.links = []
         self.root_fd = None  # descriptor of the root while run() is active
+        self.root_replaced = False  # the root path left that descriptor
 
     def rel(self, path):
         """Lexical POSIX path relative to the root; never resolves links. A
@@ -1577,8 +1637,8 @@ class Validator:
         """Symbolic links and submodules are reported and never followed, so
         nothing outside the repository is read or published through them."""
         found = set(self.file_set.links)
-        # What the file-set walk could not list was never scanned, even when
-        # this walk can list it.
+        # What the file-set walk saw as a link or could not list was never
+        # scanned, even when this walk sees a regular entry or can list it.
         problems = list(self.file_set.problems)
         found.update(_lexical_walk(self.root, (), set(self.file_set.links),
                                    problems, top_exclude={".git"},
@@ -2255,7 +2315,7 @@ class Validator:
         hold it."""
         index = self.file_set.index or {}
         oids = sorted({oid for mode, oid in index.values() if mode in REGULAR_FILE_MODES})
-        blobs = _read_blobs(self.root, oids) if oids else {}
+        blobs = _read_blobs(self.root, oids, self.root_fd) if oids else {}
         # The conflict stages of an unmerged path are not scanned.
         self.incomplete_scans.update(self.file_set.unmerged)
         for relative in self.file_set.paths:
@@ -2375,9 +2435,19 @@ class Validator:
 
     def _guarded(self, name, check, *args):
         """Return check(*args). An unexpected exception becomes one error that
-        never holds the exception text, and None is returned."""
+        never holds the exception text, and None is returned. Once the root
+        path no longer names the opened root, no further check runs."""
+        if self.root_replaced:
+            return None
         try:
+            _require_pinned_root(self.root, self.root_fd)
             return check(*args)
+        except RootReplaced as exc:
+            self.root_replaced = True
+            self.failed_checks.add(name)
+            self.error(self.root, "%s; the audit is incomplete" % exc,
+                       rule="AAT-STRUCT-004")
+            return None
         except Exception as exc:
             self.failed_checks.add(name)
             self.error(self.root, "internal validator error in %s (%s); the "
@@ -2427,6 +2497,8 @@ class Validator:
         self._guarded("check_secrets", self.check_secrets)
         self._guarded("check_distributable", self.check_distributable)
         self._guarded("check_allowlist", self.check_allowlist)
+        # Only the comparison with the opened root, after the last check.
+        self._guarded("root", lambda: None)
         return self.errors
 
 
