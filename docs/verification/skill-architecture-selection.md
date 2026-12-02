@@ -336,8 +336,31 @@ Observed in this run (AC02 to AC07):
 |---|---|---|
 | Live smokes (this section) | `f86636a` | Observed |
 | Live smokes (sections above) | `368f314` | Observed. Not replaced. |
-| Full suite and both strict plugin validates | pending | Recorded in the next section once run |
+| Full suite on Python 3.13 and 3.11, standalone validator, both strict plugin validates | `714b6ca` | Observed, see the next subsection |
 | Earlier suite, strict validates and CodeRabbit | `4eb025e` | Observed (see Structural validation above) |
+
+### Suite and validate at 714b6ca
+
+- `714b6ca` is the revision after f86636a that adds only this record (this
+  file is the only file it changes). The smokes above ran at `f86636a`; the
+  skill, validator and tests are identical at `714b6ca`. The suite and
+  validates below ran at `714b6ca`, 2 December 2026, 14:19 to 14:21 IST, Claude
+  Code 2.1.332.
+- Observed: `python3.13 -m unittest scripts.test_validate_toolkit
+  scripts.test_check_claude_code -v` and the same on `python3.11` each ran 267
+  tests and printed OK (248 validator tests, which is 240 at the base plus 8
+  new, and 19 version checker tests). Four "FAILED: 1 structural error(s)"
+  lines per interpreter are printed by existing BoundaryCase tests that run the
+  validator against broken temporary trees and assert a nonzero exit; those
+  tests pass. `python3 scripts/validate_toolkit.py` exited 0 with 0 warnings on
+  both interpreters.
+- Observed: `claude plugin validate . --strict` and
+  `claude plugin validate .claude-plugin/plugin.json --strict` both exited 0
+  ("Validation passed"). Each printed one warning, ICON_MISSING, which is
+  expected because the plugin has no icon yet.
+- These results are distinct from the earlier ones at `4eb025e` (265 tests,
+  same pass result). CodeRabbit is not recorded in this file for these
+  revisions; the earlier CodeRabbit result at `4eb025e` is above.
 
 ### Not run in this rerun
 
