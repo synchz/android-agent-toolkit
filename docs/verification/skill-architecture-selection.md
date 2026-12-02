@@ -337,7 +337,7 @@ Observed in this run (AC02 to AC07):
 | Live smokes (this section) | `f86636a` | Observed |
 | Live smokes (sections above) | `368f314` | Observed. Not replaced. |
 | Full suite on Python 3.13 and 3.11, standalone validator, both strict plugin validates | `714b6ca` | Observed, see the next subsection |
-| Earlier suite, strict validates and CodeRabbit | `4eb025e` | Observed (see Structural validation above) |
+| Earlier suite and strict validates | `4eb025e` | Observed (see Structural validation above) |
 
 ### Suite and validate at 714b6ca
 
@@ -359,8 +359,7 @@ Observed in this run (AC02 to AC07):
   ("Validation passed"). Each printed one warning, ICON_MISSING, which is
   expected because the plugin has no icon yet.
 - These results are distinct from the earlier ones at `4eb025e` (265 tests,
-  same pass result). CodeRabbit is not recorded in this file for these
-  revisions; the earlier CodeRabbit result at `4eb025e` is above.
+  same pass result).
 
 ### Not run in this rerun
 
