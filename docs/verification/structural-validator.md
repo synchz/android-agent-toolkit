@@ -30,7 +30,7 @@ format is text.
   counts) and `diagnostics`. Each diagnostic has `ruleId`, `severity`, `source`,
   `path` and `message`. Diagnostics are sorted by path, rule ID, severity and
   message. `fileSet` is `git`, `tree`, or `unknown` when building the file set
-  raised an unexpected exception.
+  raised an unexpected exception or the root could not be opened.
 - Paths in diagnostics are relative to the root with POSIX separators. The root
   itself is `.`.
 - Exit codes: 0 for no errors, 1 for one or more errors, 2 for a usage error. A
@@ -98,11 +98,35 @@ Links and the root:
   junction check in the path-based walk. A link is listed, not descended. An
   entry that is neither a regular file nor a directory is reported and not
   opened.
-- Where the platform supports it, the walk opens each directory relative to its
-  open parent descriptor with `O_NOFOLLOW`, so a directory swapped for a link
-  after classification is not descended. Elsewhere (Windows) the walk is by path
-  and does not detect such a swap. A walk that starts below the root opens its
-  starting directory by path, so only the last component is protected.
+- Where the platform has descriptor-relative calls, `O_NOFOLLOW` and
+  `O_DIRECTORY` (POSIX), `run` opens the resolved root once and holds that
+  descriptor. This is the only open by pathname. It refuses a root whose last
+  component is a link. The directories above the root are trusted.
+- On such a platform every walk and every listing of the skills directory,
+  including those that start below the root, reaches its starting directory
+  from the root descriptor, one component at a time with `O_NOFOLLOW`, and each
+  directory below it in the same way. A directory replaced by a link after it
+  was classified is not listed, whether it is the starting directory, one above
+  it or one below it.
+- On such a platform `safe_read`, which every file read goes through, opens each
+  directory component in the same way and the file with `O_NOFOLLOW` and
+  `O_NONBLOCK`. It reads only when the open descriptor is a regular file. A file
+  or directory replaced by a link, or a file replaced by a pipe, is not read and
+  the open does not wait. A replaced file gives `AAT-STRUCT-003` for a link and
+  `AAT-STRUCT-012` for another kind of entry. A directory that was already open
+  when it was moved is still the original one, so its content can be read.
+- Elsewhere (Windows) there is no descriptor protocol. The walk is by path, and
+  a read tests every component for a link or junction, checks the type, opens by
+  path and checks the type of the open file. A replacement between a test and
+  the following open or listing is not detected.
+- On every platform, existence and type tests such as `is_file` and `lstat` are
+  still by path, after the link test. A replacement between the two can change
+  the answer to such a test, but does not read or list anything. Hard links and
+  mounts are not detected.
+- A path outside the root, judged as text after `..` is resolved, is refused by
+  `safe_read`, `read`, `read_working_copy`, `linked` and `lexical_walk` before
+  any metadata or content is accessed. `contains` is the containment test and is
+  separate from the link test.
 - `linked` compares a path with the recorded links and then tests every
   component between the root and the path for a symbolic link or junction. The
   checks call it before a stat, read or open of a path under the root that did
@@ -166,17 +190,14 @@ the full suite.
 
 ## Behaviour changed on purpose
 
-The resulting behaviour was confirmed by inspection of the code.
+The resulting behaviour was confirmed by inspection of the code (Documented).
+The runs listed under Evidence were made during development, and later commits
+changed some of the behaviour listed here.
+
+Diagnostic improvements:
 
 - The messages for a missing required file and a missing SKILL.md are longer,
   because they now say what to create.
-- A required file that is a link, or lies beneath one, also gives the
-  missing-file error (`AAT-STRUCT-010`). A marketplace source whose
-  `plugin.json` is a link gives the error that the source does not contain it
-  (`AAT-STRUCT-083`). Neither follows the link.
-- The walk cannot see a link inside a directory that cannot be listed, so such a
-  link gets only the directory's `AAT-STRUCT-004` error. A link that the index
-  records is still reported, and so is a required path that goes through a link.
 - A finding whose path is outside the root prints `.` as its path. This is about
   finding paths. The usage error for a root that is not a directory still prints
   the root as given.
@@ -186,13 +207,58 @@ The resulting behaviour was confirmed by inspection of the code.
   doubles literal backslashes, replaces lone surrogates with literal escapes and
   then sorts, as described in [validator-rules.md](../validator-rules.md). Text
   output does not double backslashes.
-- When `check_skills` crashes, missing preloaded skills are not reported. When
-  `check_secrets` crashes, stale allowlist entries are not reported. Both would
-  depend on a result that does not exist.
+- When a skills directory is a link or cannot be listed, or `check_skills`
+  crashes, the skill inventory is unknown and missing preloaded skills are not
+  reported. An unlistable directory gives `AAT-STRUCT-004`.
+- When `check_secrets` crashes, unused allowlist entries are not reported. That
+  would depend on a result that does not exist, and the crash itself is an error
+  (`AAT-STRUCT-001`).
+- The walk skips an entry that is gone when its metadata is read. It is not
+  reported as an irregular entry.
+- A Markdown link whose target lies below a regular file is broken
+  (`AAT-STRUCT-080`). `AAT-STRUCT-081` is for a target whose existence cannot be
+  determined, for example for lack of permission.
+
+Syntax:
+
+- A comment after a quoted list item, or after an inline list, is ignored.
+- A list item that opens with a quote and does not close it, or has other text
+  after the closing quote, is malformed (`AAT-STRUCT-021`). A comma inside a
+  quoted item does not split it.
+- The validator docstring lists the supported YAML subset.
+
+Hardening:
+
+- A required file that is a link, or lies beneath one, also gives the
+  missing-file error (`AAT-STRUCT-010`). A marketplace source whose
+  `plugin.json` is a link gives the error that the source does not contain it
+  (`AAT-STRUCT-083`). Neither follows the link.
+- The walk cannot see a link inside a directory that cannot be listed, so such a
+  link gets only the directory's `AAT-STRUCT-004` error. A link that the index
+  records is still reported, and so is a required path that goes through a link.
+- Reads, walks and listings are anchored at the root descriptor, and a path
+  outside the root is refused before any access, as described under Links and
+  the root.
+- A publishable working copy that is refused as a link or an irregular entry,
+  and that `check_links` did not report, gives an error (`AAT-STRUCT-003` or
+  `AAT-STRUCT-012`), so a late swap cannot leave it unscanned without a finding.
+- A non-UTF-8 copy leaves the secret scan of its file incomplete. The file still
+  gives only the warning `AAT-STRUCT-005`. An unused allowlist entry for a file
+  that was not fully scanned, for this or another reason, is the error
+  `AAT-STRUCT-006`, so the exit code is 1. It is not reported as stale
+  (`AAT-STRUCT-099`), because that is not known.
+
+Approved compatibility changes:
+
 - A root whose inspection raises an access error is a usage error (exit 2). The
   message names only the exception class. The tests simulate the exception.
 - `validate()` and `validate_diagnostics()` can raise `RootError`, because the
   `Validator` constructor raises it when the root cannot be resolved.
+- With descriptor support, a root that cannot be opened when the checks start
+  gives one `AAT-STRUCT-004` error with the file set `unknown`, and nothing else
+  is checked. This replaces the separate findings for such a root when
+  `validate()` or `validate_diagnostics()` is called directly on a missing
+  directory.
 
 ## Evidence (Observed)
 
@@ -217,5 +283,5 @@ The resulting behaviour was confirmed by inspection of the code.
   of `[` characters. It was left unchanged to keep link behaviour identical.
 - Junction handling was tested only with simulated junctions. Not run on
   Windows.
-- The rule catalogue has 77 IDs, and some IDs group closely related conditions.
+- The rule catalogue has 78 IDs, and some IDs group closely related conditions.
   IDs are permanent from this release.

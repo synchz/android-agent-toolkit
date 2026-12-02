@@ -14,6 +14,7 @@ that holds the text `\xff` stays distinct from one that holds the byte.
 callers unpack; `diagnostics` matches the `diagnostics` field of the
 `--format json` document. Exit code 0 means no errors, 1 means one or more
 errors and 2 means a usage error.
+The validator docstring also lists the supported YAML subset.
 The tags have the
 meaning given in the validator docstring: `[claude]` is a documented Claude Code
 requirement or behaviour, and `[toolkit]` is a convention of this repository.
@@ -26,6 +27,7 @@ Where the table lists both tags, the finding itself shows which one applies.
 | AAT-STRUCT-003 | error | toolkit | A file that must be checked can be read, as UTF-8 where text is expected. | Fix the permissions or save the file as UTF-8. |
 | AAT-STRUCT-004 | error | toolkit | Every directory can be listed. | Fix the directory permissions. |
 | AAT-STRUCT-005 | warning | toolkit | A publishable file was not scanned for secrets because it is not UTF-8. | Review the file by hand or save it as UTF-8. |
+| AAT-STRUCT-006 | error | toolkit | An unused allowlist entry can be verified, because its file was fully scanned. | Make the file readable as UTF-8 and free of conflicts, or remove the entry. |
 | AAT-STRUCT-010 | error | toolkit | Every required file exists and is not a link. | Create a regular file as the message describes. |
 | AAT-STRUCT-011 | error | toolkit | There is no symbolic link, junction or submodule. | Replace it with a regular file or directory. |
 | AAT-STRUCT-012 | error | toolkit | Every entry is a regular file or a directory. | Remove the pipe, socket, device or unreadable entry. |
@@ -97,4 +99,4 @@ Where the table lists both tags, the finding itself shows which one applies.
 | AAT-STRUCT-096 | error | toolkit | The agents directory holds only top-level Markdown files. | Move or remove the entry. |
 | AAT-STRUCT-097 | error | toolkit | Every file a consumer copies is in the publishable file set. | Add the file to git or remove it. |
 | AAT-STRUCT-098 | error | toolkit | An allowlist entry is for a secret rule and has a reason. | Correct or remove the entry. |
-| AAT-STRUCT-099 | error | toolkit | An allowlist entry suppresses a current finding, unless the scan of its file was incomplete. | Remove the entry. |
+| AAT-STRUCT-099 | error | toolkit | An allowlist entry for a fully scanned file suppresses a current finding. | Remove the entry. |
