@@ -651,6 +651,9 @@ DIRECTORY_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                         | getattr(os, "O_CLOEXEC", 0))
 # EMLINK is what FreeBSD gives for O_NOFOLLOW on a link.
 NOT_A_DIRECTORY_ERRNOS = {errno.ELOOP, errno.ENOTDIR, errno.EMLINK}
+# A metadata lookup of a listed name that is gone: the name itself, or (in the
+# path-based walk) a directory above it.
+VANISHED_ERRNOS = {errno.ENOENT, errno.ENOTDIR}
 
 
 def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
@@ -665,27 +668,31 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     cannot be listed (kind "unlistable") and every entry that is neither a
     regular file nor a directory (kind "irregular"); messages never hold an
     absolute path. Names in top_exclude are skipped only directly under
-    base. Where FD_WALK is true each directory is opened relative to its open
-    parent without following a link, so a directory that is swapped for a link
-    after it was classified is reported like any other link."""
+    base. Where FD_WALK is true each directory is opened component by component
+    from a pinned descriptor of base without following a link, so a directory
+    that is swapped for a link after it was classified is reported like any
+    other link. The number of open descriptors does not grow with depth. An
+    entry that is gone when its metadata is read is skipped."""
     base = str(base)
     files, links = [], []
 
+    def problem(*found):
+        # A directory is reopened for each directory below it, so the same
+        # failure can be met more than once.
+        if problems is not None and found not in problems:
+            problems.append(found)
+
     def on_error(prefix, exc):
-        if problems is not None:
-            reason = exc.__class__.__name__
-            if exc.strerror:
-                reason += ": " + exc.strerror
-            problems.append((prefix.rstrip("/") or ".",
-                             "directory cannot be listed (%s); the audit is "
-                             "incomplete" % reason, "unlistable"))
+        reason = exc.__class__.__name__
+        if exc.strerror:
+            reason += ": " + exc.strerror
+        problem(prefix.rstrip("/") or ".",
+                "directory cannot be listed (%s); the audit is "
+                "incomplete" % reason, "unlistable")
 
     def irregular(relative):
-        if problems is not None:
-            problems.append((relative,
-                             "not a regular file (pipe, socket, device "
-                             "or unreadable entry); it is not read",
-                             "irregular"))
+        problem(relative, "not a regular file (pipe, socket, device "
+                "or unreadable entry); it is not read", "irregular")
 
     def scan(target, prefix):
         """Record the entries of target, an open directory descriptor or a
@@ -707,7 +714,9 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                 link = entry.is_symlink() or (
                     not by_fd and is_link_or_junction(entry.path))
                 directory = not link and entry.is_dir(follow_symlinks=False)
-            except OSError:
+            except OSError as exc:
+                if exc.errno in VANISHED_ERRNOS:
+                    continue
                 link = directory = False  # reported below as irregular
             if link:
                 links.append(prefix + name)
@@ -720,7 +729,9 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                     info = (os.stat(name, dir_fd=target, follow_symlinks=False)
                             if by_fd else os.lstat(entry.path))
                     regular = stat.S_ISREG(info.st_mode)
-                except OSError:
+                except OSError as exc:
+                    if exc.errno in VANISHED_ERRNOS:
+                        continue
                     regular = False
                 if regular:
                     files.append(prefix + name)
@@ -742,7 +753,9 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
         try:
             info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
             link = stat.S_ISLNK(info.st_mode)
-        except OSError:
+        except OSError as exc:
+            if exc.errno in VANISHED_ERRNOS:
+                return None
             link = False
         if link:
             links.append(relative)
@@ -751,30 +764,40 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
         return None
 
     if FD_WALK:
-        # (descriptor, prefix, iterator of child names) for each directory on
-        # the way down; a parent stays open until its children are done.
-        stack = []
+        def descend(base_fd, prefix):
+            """Descriptor of the directory at prefix, or None after reporting
+            why not. Each component is opened from the one before it, which is
+            then closed, so at most two descriptors besides base_fd are open."""
+            fd, walked = base_fd, ""
+            for name in prefix.split("/")[:-1]:
+                walked += name + "/"
+                parent_fd = fd
+                try:
+                    fd = open_directory(name, parent_fd, walked)
+                finally:
+                    if parent_fd != base_fd:
+                        os.close(parent_fd)
+                if fd is None:
+                    return None
+            return fd
 
-        def enter(name, parent_fd, prefix):
-            fd = open_directory(name, parent_fd, prefix)
-            if fd is not None:
-                children = []
-                stack.append((fd, prefix, children))
-                children.extend(reversed(scan(fd, prefix)))
-
-        try:
-            enter(base, None, "")
-            while stack:
-                fd, prefix, children = stack[-1]
-                if children:
-                    name = children.pop()
-                    enter(name, fd, prefix + name + "/")
-                else:
-                    stack.pop()
-                    os.close(fd)
-        finally:
-            for fd, _, _ in stack:
-                os.close(fd)
+        base_fd = open_directory(base, None, "")
+        if base_fd is not None:
+            try:
+                pending = [""]
+                while pending:
+                    prefix = pending.pop()
+                    fd = descend(base_fd, prefix)
+                    if fd is None:
+                        continue
+                    try:
+                        children = scan(fd, prefix)
+                    finally:
+                        if fd != base_fd:
+                            os.close(fd)
+                    pending += [prefix + name + "/" for name in reversed(children)]
+            finally:
+                os.close(base_fd)
     else:
         # No descriptor support (Windows): walk by path. A directory swapped
         # between its classification and its listing is not detected here.
@@ -783,7 +806,7 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
             current, prefix = pending.pop()
             pending += [(os.path.join(current, name), prefix + name + "/")
                         for name in reversed(scan(current, prefix))]
-    return sorted(files), sorted(links)
+    return sorted(files), sorted(set(links))
 
 
 def _audit_walk_files(root):
@@ -1359,9 +1382,13 @@ class Validator:
         return data, text
 
     def check_skills(self):
+        """Return the set of skill directory names, or None when the skills
+        directory is a link or cannot be listed, so they are unknown."""
         skills_dir = self.root / ".claude" / "skills"
         names = set()
-        if self.linked(skills_dir) or not skills_dir.is_dir():
+        if self.linked(skills_dir):
+            return None
+        if not skills_dir.is_dir():
             return names
         try:
             skill_dirs = sorted(p for p in skills_dir.iterdir()
@@ -1369,7 +1396,7 @@ class Validator:
         except OSError:
             self.error(skills_dir, "directory cannot be listed; the audit is "
                        "incomplete", rule="AAT-STRUCT-004")
-            return names
+            return None
         for skill_dir in skill_dirs:
             skill_file = skill_dir / "SKILL.md"
             if self.linked(skill_file):
@@ -1447,8 +1474,9 @@ class Validator:
                            rule="AAT-STRUCT-039")
 
     def check_agents(self, skill_names):
-        """skill_names is None when check_skills failed; preloaded skills
-        then cannot be judged and are not reported as missing."""
+        """skill_names is None when check_skills failed or the skills are
+        unknown; preloaded skills then cannot be judged and are not reported
+        as missing."""
         agents_dir = self.root / ".claude" / "agents"
         if self.linked(agents_dir) or not agents_dir.is_dir():
             return

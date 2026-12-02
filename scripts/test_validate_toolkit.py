@@ -11,6 +11,7 @@ working tree is modified. Standard library only.
 
 import ast
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import io
@@ -1020,6 +1021,67 @@ class BoundaryCase(FixtureBase):
         self.assertTrue(any(".claude/skills: directory cannot be listed" in e
                             for e in errors), errors)
         self.assertIsInstance(files, list)
+
+    AGENT = ".claude/agents/android-architect.md"
+    INSTALLED = "android-select-architecture"
+
+    def preload(self, skill):
+        """Make the agent preload skill, and nothing else."""
+        path = self.fixture / self.AGENT
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        end = lines.index("---\n", 1)
+        kept, dropping = [], False
+        for line in lines[1:end]:
+            if line[0] not in " \t":
+                dropping = line.startswith("skills:")
+            if not dropping:
+                kept.append(line)
+        path.write_text("".join(["---\n"] + kept + ["skills: [%s]\n" % skill]
+                                + lines[end:]), encoding="utf-8")
+
+    def rules_at(self, *paths):
+        with scrubbed_git_environ():
+            found = validate_toolkit.validate_diagnostics(self.fixture)[0]
+        return [[d["ruleId"] for d in found if d["path"] == path]
+                for path in paths]
+
+    def test_unlistable_skills_give_004_and_no_048(self):
+        if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
+            self.skipTest("directory permissions are not enforced here")
+        self.preload(self.INSTALLED)
+        self.assertEqual(self.rules_at(self.AGENT), [[]])
+        skills = self.fixture / ".claude" / "skills"
+        # 0o311 can be entered but not listed; 0 allows neither.
+        for mode in (0o311, 0):
+            with self.subTest(mode=oct(mode)):
+                skills.chmod(mode)
+                try:
+                    if os.access(str(skills), os.R_OK):
+                        self.skipTest("directory permissions are not enforced here")
+                    at_skills, at_agent = self.rules_at(
+                        ".claude/skills", self.AGENT)
+                finally:
+                    skills.chmod(0o755)
+                self.assertIn("AAT-STRUCT-004", at_skills)
+                self.assertNotIn("AAT-STRUCT-048", at_agent)
+
+    def test_linked_skills_directory_gives_no_048(self):
+        self.preload(self.INSTALLED)
+        skills = self.fixture / ".claude" / "skills"
+        target = self.outside("skills")
+        skills.rename(target)
+        self.symlink(".claude/skills", target)
+        at_skills, at_agent = self.rules_at(".claude/skills", self.AGENT)
+        self.assertEqual(at_skills, ["AAT-STRUCT-011"])
+        self.assertNotIn("AAT-STRUCT-048", at_agent)
+
+    def test_empty_or_absent_skills_directory_still_gives_048(self):
+        self.preload(self.INSTALLED)
+        skills = self.fixture / ".claude" / "skills"
+        shutil.rmtree(str(skills))
+        self.assertIn("AAT-STRUCT-048", self.rules_at(self.AGENT)[0])
+        skills.mkdir()
+        self.assertIn("AAT-STRUCT-048", self.rules_at(self.AGENT)[0])
 
     def test_unreadable_directory_fails_the_audit(self):
         if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
@@ -3339,6 +3401,180 @@ class LinkAndRootCase(FixtureBase):
         self.assertEqual([(p[0], p[2]) for p in problems],
                          [("docs/swapped", "irregular")])
         self.assertFalse([f for f in files if f.startswith("docs/swapped")], files)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_walk_reports_an_ancestor_swapped_for_a_link_once(self):
+        external = self.outside("dir/a/" + self.MARKER + ".md")
+        external.write_text("x\n", encoding="utf-8")
+        self.symlink("probe", external)  # skips where links are unavailable
+        (self.fixture / "probe").unlink()
+        for name in ("a", "b", "c"):
+            self.write("docs/swapped/%s/inner.md" % name, "x\n")
+        directory = self.fixture / "docs" / "swapped"
+        real_open, opens, problems = os.open, [], []
+
+        def opening(path, *args, **kwargs):
+            if path == "swapped":
+                opens.append(path)
+                if len(opens) == 2:  # already listed, its children are pending
+                    directory.rename(Path(self._tmp.name) / "moved")
+                    os.symlink(str(external.parent.parent), str(directory))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(validate_toolkit.os, "open", opening):
+            files, links = validate_toolkit._lexical_walk(
+                self.fixture, problems=problems)
+        self.assertEqual((links, problems), (["docs/swapped"], []))
+        self.assertFalse([f for f in files if f.startswith("docs/swapped")], files)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_walk_descriptor_count_does_not_grow_with_depth(self):
+        relative = "docs/" + "d/" * 20 + "deep.md"
+        self.write(relative, "x\n")
+        real_open, real_close, real_scandir = os.open, os.close, os.scandir
+        opened, counts = set(), []
+
+        def opening(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            opened.add(fd)
+            counts.append(len(opened))
+            return fd
+
+        def closing(fd):
+            real_close(fd)
+            opened.remove(fd)
+
+        def scandir(target):
+            counts.append(len(opened) + 1)  # scandir duplicates the descriptor
+            return real_scandir(target)
+
+        with mock.patch.object(validate_toolkit.os, "open", opening), \
+                mock.patch.object(validate_toolkit.os, "close", closing), \
+                mock.patch.object(validate_toolkit.os, "scandir", scandir):
+            files, _ = validate_toolkit._lexical_walk(self.fixture)
+        self.assertIn(relative, files)
+        self.assertEqual(opened, set())
+        self.assertLessEqual(max(counts), 4)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_walk_of_a_deep_tree_under_a_low_descriptor_limit(self):
+        try:
+            import resource  # noqa: F401
+        except ImportError:
+            self.skipTest("no descriptor limit here")
+        relative = "docs/" + "d/" * 70 + "deep.md"
+        try:
+            self.write(relative, "x\n")
+        except OSError:
+            self.skipTest("the filesystem refuses this depth")
+        # A child process, so the limit does not affect the test run.
+        code = ("import resource, sys; "
+                "hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]; "
+                "resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard)); "
+                "sys.path.insert(0, sys.argv[1]); "
+                "import validate_toolkit as v; problems = []; "
+                "files, _ = v._lexical_walk(sys.argv[2], problems=problems); "
+                "found, _ = v.validate_diagnostics(sys.argv[2]); "
+                "bad = [d for d in found if d['ruleId'] == 'AAT-STRUCT-004']; "
+                "assert not problems and not bad, (problems, bad); "
+                "assert sys.argv[3] in files")
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(SCRIPTS), str(self.fixture),
+             relative], capture_output=True, text=True, env=git_env())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def walk_with_failure(self, failing, failure):
+        """(files, problems) of a walk where the metadata call failing raises
+        failure for docs/vanish.md after it was listed. "stat" is os.stat and
+        os.lstat."""
+        real_scandir, real_stat, real_lstat = os.scandir, os.stat, os.lstat
+        raised = []
+
+        def check(call, name):
+            if call == failing and os.path.basename(str(name)) == "vanish.md":
+                raised.append(call)
+                raise failure
+
+        class Entry:
+            def __init__(self, entry):
+                self.name, self.path, self.entry = entry.name, entry.path, entry
+
+            def is_symlink(self):
+                check("is_symlink", self.name)
+                return self.entry.is_symlink()
+
+            def is_dir(self, *, follow_symlinks=True):
+                check("is_dir", self.name)
+                return self.entry.is_dir(follow_symlinks=follow_symlinks)
+
+        @contextlib.contextmanager
+        def scandir(path):
+            with real_scandir(path) as listing:
+                yield [Entry(entry) for entry in listing]
+
+        def failing_stat(real):
+            def call(path, *args, **kwargs):
+                check("stat", path)
+                return real(path, *args, **kwargs)
+            return call
+
+        problems = []
+        with mock.patch.object(validate_toolkit.os, "scandir", scandir), \
+                mock.patch.object(validate_toolkit, "is_link_or_junction",
+                                  lambda path: False), \
+                mock.patch.object(validate_toolkit.os, "stat",
+                                  failing_stat(real_stat)), \
+                mock.patch.object(validate_toolkit.os, "lstat",
+                                  failing_stat(real_lstat)):
+            files, _ = validate_toolkit._lexical_walk(
+                self.fixture, problems=problems)
+        self.assertTrue(raised, "fixture precondition: failure not reached")
+        return files, problems
+
+    def test_vanished_entry_is_not_irregular_012(self):
+        self.write("docs/vanish.md", "x\n")
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for failing in ("is_symlink", "is_dir", "stat"):
+                for failure in (FileNotFoundError(errno.ENOENT, "gone"),
+                                NotADirectoryError(errno.ENOTDIR, "gone")):
+                    with self.subTest(by_fd=by_fd, failing=failing,
+                                      failure=failure.__class__.__name__), \
+                            mock.patch.object(validate_toolkit, "FD_WALK", by_fd):
+                        files, problems = self.walk_with_failure(failing, failure)
+                        self.assertNotIn("docs/vanish.md", files)
+                        self.assertEqual(problems, [])
+
+    def test_other_metadata_failure_is_still_irregular_012(self):
+        self.write("docs/vanish.md", "x\n")
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            with self.subTest(by_fd=by_fd), \
+                    mock.patch.object(validate_toolkit, "FD_WALK", by_fd):
+                files, problems = self.walk_with_failure(
+                    "stat", PermissionError(errno.EACCES, "denied"))
+                self.assertNotIn("docs/vanish.md", files)
+                self.assertEqual([(p[0], p[2]) for p in problems],
+                                 [("docs/vanish.md", "irregular")])
+
+    def test_unlinked_entry_gives_no_012_finding(self):
+        self.write("docs/unlinked.txt", "x\n")
+        path = self.fixture / "docs" / "unlinked.txt"
+        real, removed = os.scandir, []
+
+        @contextlib.contextmanager
+        def scandir(target):
+            with real(target) as listing:
+                entries = list(listing)
+            if any(entry.name == "unlinked.txt" for entry in entries):
+                removed.append(target)
+                path.unlink()
+            yield entries
+
+        validator = validate_toolkit.Validator(self.fixture)
+        validator.file_set = validate_toolkit.FileSet("tree", [], {}, (), ())
+        with mock.patch.object(validate_toolkit.os, "scandir", scandir):
+            validator.check_links()
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(validator.diagnostics, [])
 
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
