@@ -589,6 +589,68 @@ class FixtureCase(FixtureBase):
         self.edit(AGENT, "name: android-architect", "name: architect")
         self.assert_rejected("does not match file name")
 
+    def test_agent_tools_write_capable_rejected(self):
+        original = (self.fixture / AGENT).read_text(encoding="utf-8")
+        for tool in ("Write", "Edit", "Bash", "NotebookEdit", "WebFetch", "WebSearch"):
+            with self.subTest(tool=tool):
+                self.write(AGENT, original)
+                self.edit(AGENT, "tools: Read, Glob, Grep",
+                          "tools: Read, Glob, Grep, %s" % tool)
+                errors = self.errors()
+                fragment = ("tools entry (fingerprint %s) is not read-only"
+                            % fingerprint(tool))
+                self.assertTrue(any(fragment in e and e.startswith("[toolkit] ")
+                                    for e in errors), errors)
+                self.assertFalse(any(tool in e for e in errors), errors)
+
+    def test_agent_tools_bash_with_specifier_rejected(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep",
+                  'tools: [Read, Glob, Grep, "Bash(git log *)"]')
+        self.assert_rejected("tools entry (fingerprint %s) is not read-only"
+                             % fingerprint("Bash(git log *)"))
+
+    def test_agent_without_tools_rejected(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep\n", "")
+        self.assert_rejected("'tools' is required by this toolkit")
+
+    def test_agent_plugin_ignored_fields_rejected(self):
+        original = (self.fixture / AGENT).read_text(encoding="utf-8")
+        for line in ("permissionMode: plan", "hooks: none", "mcpServers: none"):
+            key = line.split(":")[0]
+            with self.subTest(key=key):
+                self.write(AGENT, original)
+                self.edit(AGENT, "tools: Read, Glob, Grep",
+                          "tools: Read, Glob, Grep\n%s" % line)
+                self.assert_rejected("'%s' is ignored by Claude Code for plugin "
+                                     "subagents" % key)
+
+    def test_agent_disallowed_tools_accepted(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep",
+                  "tools: Read, Glob, Grep\ndisallowedTools: Bash, Write, Edit")
+        self.assertEqual(self.errors(), [])
+
+    def test_agent_tool_exception_with_reason_accepted(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep", "tools: Read, Glob, Grep, ExampleTool")
+        with mock.patch.dict(validate_toolkit.AGENT_TOOL_EXCEPTIONS,
+                             {"android-architect": {"ExampleTool": "test reason"}}):
+            self.assertEqual(self.errors(), [])
+
+    def test_agent_tool_exception_without_reason_rejected(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep", "tools: Read, Glob, Grep, Bash")
+        expected = "tools entry (fingerprint %s) is not read-only" % fingerprint("Bash")
+        for reason in ("", "   ", None, 3):
+            with self.subTest(reason=reason):
+                with mock.patch.dict(validate_toolkit.AGENT_TOOL_EXCEPTIONS,
+                                     {"android-architect": {"Bash": reason}}):
+                    self.assertTrue(any(expected in e for e in self.errors()))
+
+    def test_real_agent_is_read_only(self):
+        errors = self.errors()
+        for fragment in ("not read-only", "'tools' is required",
+                         "ignored by Claude Code for plugin subagents"):
+            self.assertFalse(any(fragment in e for e in errors), errors)
+        self.assertEqual(errors, [])
+
     # links and portability
     def test_broken_link_in_docs(self):
         self.append("README.md", "\nSee [missing](docs/does-not-exist.md).\n")

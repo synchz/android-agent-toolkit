@@ -65,6 +65,10 @@ Toolkit conventions checked (stricter than Claude Code):
       name to the directory and treats description as recommended)
     - a skill name equals its directory; an agent name equals its file stem;
       both use lowercase letters, digits and single hyphens
+    - every agent lists 'tools', and each entry is Read, Glob or Grep unless
+      AGENT_TOOL_EXCEPTIONS gives a written reason; 'permissionMode', 'hooks'
+      and 'mcpServers' are refused in agents because Claude Code ignores them
+      for plugin subagents (subagents docs, read 2026-12-02)
     - a skill name is at most 64 characters and its description at most 1024,
       the Agent Skills specification limits (agentskills.io/specification,
       read 2026-12-02); Claude Code does not document these two limits
@@ -182,6 +186,19 @@ AGENT_FIELDS = {
     "hooks", "memory", "background", "omitClaudeMd", "effort", "isolation",
     "color", "initialPrompt", "experimental",
 }
+# Agents in this toolkit analyse and report, so they get read-only tools only
+# (toolkit convention).
+AGENT_READ_ONLY_TOOLS = {"Read", "Glob", "Grep"}
+# Maps an agent name to {tool: written reason} for any tool beyond the
+# read-only set. Adding an entry is the documented way to justify an extra
+# capability. The reason must be non-blank text; a blank or non-string
+# reason does not grant the tool.
+AGENT_TOOL_EXCEPTIONS = {}
+# Subagents docs, https://code.claude.com/docs/en/sub-agents (read 2026-12-02):
+# "For security reasons, plugin subagents don't support the `hooks`,
+# `mcpServers`, or `permissionMode` frontmatter fields. These fields are
+# ignored when loading agents from a plugin."
+AGENT_PLUGIN_IGNORED_FIELDS = {"permissionMode", "hooks", "mcpServers"}
 
 MANIFEST_KEYS = {
     "name", "version", "description", "author", "homepage", "repository",
@@ -1114,6 +1131,30 @@ class Validator:
                 self.error(agent_file, "frontmatter: 'description' is required", CLAUDE)
             if "tools" in data and not _as_list(data["tools"]):
                 self.error(agent_file, "frontmatter: 'tools' is present but empty")
+            if "tools" not in data:
+                self.error(agent_file,
+                           "frontmatter: 'tools' is required by this toolkit; "
+                           "without it the agent inherits every tool available "
+                           "to subagents")
+            else:
+                allowed = set(AGENT_READ_ONLY_TOOLS)
+                if isinstance(name, str):
+                    allowed |= {tool for tool, reason
+                                in AGENT_TOOL_EXCEPTIONS.get(name, {}).items()
+                                if isinstance(reason, str) and reason.strip()}
+                for tool in _as_list(data["tools"]):
+                    if tool not in allowed:
+                        self.error(agent_file,
+                                   "frontmatter: tools entry (fingerprint %s) is "
+                                   "not read-only (Read, Glob, Grep); an extra "
+                                   "tool needs a written reason in "
+                                   "AGENT_TOOL_EXCEPTIONS" % fingerprint(tool))
+            for key in sorted(AGENT_PLUGIN_IGNORED_FIELDS):
+                if key in data:
+                    self.error(agent_file,
+                               "frontmatter: '%s' is ignored by Claude Code for "
+                               "plugin subagents; this toolkit ships its agents "
+                               "through the plugin" % key)
             for skill in _as_list(data.get("skills", [])):
                 if skill not in skill_names:
                     self.error(agent_file,

@@ -9,7 +9,7 @@ Last updated: 2 December 2026
 | Asset | Structurally valid | Exercised in Claude | Verified in Android |
 |---|---|---|---|
 | `android-select-architecture` skill | Yes | Invoked through the local plugin in three temporary workspaces, stopped at the decision; see [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md) | No |
-| `android-architect` agent | Yes | No | No |
+| `android-architect` agent | Yes: toolkit validator requires read-only tools | Invoked through the local plugin in three temporary workspaces, read-only, no application file changed in the tested workspaces; see [verification/agent-architect-readonly.md](verification/agent-architect-readonly.md) | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
 | Plugin manifest (`.claude-plugin/plugin.json`) and local marketplace (`.claude-plugin/marketplace.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
@@ -23,7 +23,8 @@ Last updated: 2 December 2026
   run because the command-line sign-in had expired. The skill was invoked on
   2 December 2026 (see
   [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md)).
-  The agent has not been invoked.
+  The agent was invoked on 2 December 2026 (see
+  [verification/agent-architect-readonly.md](verification/agent-architect-readonly.md)).
 - **Verified in Android** means a consumer project produced with the asset
   built and ran with recorded results. No consumer project exists yet.
 

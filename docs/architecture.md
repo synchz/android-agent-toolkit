@@ -89,6 +89,12 @@ Typical uses:
 | Want boundaries assessed before committing to a structure | Ask for the agent, then invoke the skill with its recommendation |
 | Scaffold exists, want it checked against its decision record | Ask for the agent to review |
 
+The agent's boundary is its `tools` allowlist (`Read`, `Glob`, `Grep`), not a
+sandbox. The validator requires it and refuses write, shell and network tools
+unless a reason is written into `AGENT_TOOL_EXCEPTIONS`. See
+[verification/agent-architect-readonly.md](verification/agent-architect-readonly.md)
+for what was observed and the limits.
+
 ## Default Android architecture the skill proposes
 
 The skill's default for an app expected to grow is five modules: an
