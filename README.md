@@ -50,6 +50,8 @@ trial and check its output.
 | [`android-architect`](.claude/agents/android-architect.md) | Agent (read-only) | A recommend or review request, project path, feature names | Recommended boundaries or review findings, trade-offs, checks for the caller to run | Structural validation; invoked through the local plugin, read-only, no application file changed in the tested workspaces ([record](docs/verification/agent-architect-readonly.md)). Not a sandbox |
 | [`validate_toolkit.py`](scripts/validate_toolkit.py) | Maintainer script | Toolkit root | Exit 0 or a list of structural errors | Fixture tests, see the verification record |
 
+Use `--format json` for machine-readable validator output; see [docs/validator-rules.md](docs/validator-rules.md).
+
 ## Workflow
 
 Every capability follows the same five steps.
