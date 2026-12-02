@@ -38,7 +38,7 @@ Where the table lists both tags, the finding itself shows which one applies.
 | AAT-STRUCT-020 | error | claude | Frontmatter opens on line 1 and is closed. | Put `---` on line 1 and again after the last field. |
 | AAT-STRUCT-021 | error | claude | Frontmatter lines can be parsed, an inline list is closed, a value or list item that opens with a quote closes it, a quoted list item has no text after its closing quote other than a comment or a mapping colon and value, and a plain value has no colon followed by a space. | Correct the line, close the quote or quote the value. |
 | AAT-STRUCT-022 | error | claude | A frontmatter key appears once. | Remove the duplicate key. |
-| AAT-STRUCT-023 | error | toolkit | Frontmatter uses only the YAML subset that the validator reads, without tags or nested mappings. | Use a plain or quoted value, a block value or a list. |
+| AAT-STRUCT-023 | error | toolkit | Frontmatter uses only the YAML subset that the validator reads, without tags, nested mappings or, in an inline list, a nested list or mapping with several entries. | Use a plain or quoted value, a block value or a list. |
 | AAT-STRUCT-024 | error | toolkit | Frontmatter uses only documented fields. | Correct or remove the field. |
 | AAT-STRUCT-025 | error | toolkit | The body after the frontmatter is not empty. | Write the instructions. |
 | AAT-STRUCT-028 | error | toolkit | Every skill directory has a SKILL.md. | Create SKILL.md or remove the directory. |

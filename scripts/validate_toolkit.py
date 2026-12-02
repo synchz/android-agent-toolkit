@@ -145,7 +145,8 @@ Supported YAML subset (frontmatter):
     - indentation inside a block is not compared, so a deeper '- item' line is
       an item of the same list
     - a list item that is itself a list or a mapping stays text, not parsed, but
-      in an inline list its brackets and braces must be closed
+      in an inline list its brackets and braces must be closed, and it must not
+      hold a comma outside quotes (AAT-STRUCT-023)
     - an indented or inline mapping, a tag, an anchor or an alias as the value
       of a key is refused (AAT-STRUCT-023), a malformed line, quote or inline
       list too (AAT-STRUCT-021), and a duplicate key (AAT-STRUCT-022)
@@ -436,9 +437,11 @@ def _opens_quoted(text, before, position, closed):
 
 
 def _split_flow_items(inner):
-    """The text of each item of an inline list. A comma inside a quoted scalar,
-    such as the value of a mapping item, does not split it."""
-    items, start = [], 0
+    """(text, nested) for each item of an inline list. A comma inside a quoted
+    scalar, such as the value of a mapping item, or inside brackets or braces
+    does not split it. nested is True when a comma is inside its brackets or
+    braces, so the item is a list or mapping with several entries."""
+    items, start, depth, nested = [], 0, 0, False
     before = closed = position = -1  # before, closed: see _opens_quoted
     while position + 1 < len(inner):
         position += 1
@@ -449,11 +452,17 @@ def _split_flow_items(inner):
             quoted = QUOTED_SCALAR_RE.match(inner, position)
             if quoted:
                 position = closed = quoted.end() - 1
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth:
+            nested = True
         elif char == ",":
-            items.append(inner[start:position])
-            start = position + 1
+            items.append((inner[start:position], nested))
+            start, nested = position + 1, False
         before = position
-    items.append(inner[start:])
+    items.append((inner[start:], nested))
     return items
 
 
@@ -461,8 +470,8 @@ def _without_flow_comment(raw):
     """raw, an inline list, up to the bracket that closes it. Only a comment
     may follow. Brackets and braces count outside quotes and must match, so the
     bracket of a nested list never closes the outer one. Returns raw unchanged
-    when a list item's quote is not closed, which _list_item reports, and ""
-    for any other list that is not closed."""
+    when the quote of an item of the outer list is not closed, which _list_item
+    reports, and "" for any other list that is not closed."""
     before = position = 0  # before, closed: see _opens_quoted
     closed = -1
     expected = ["]"]  # closers of the open brackets and braces
@@ -478,7 +487,8 @@ def _without_flow_comment(raw):
         if char in "\"'" and _opens_quoted(raw, before, position, closed):
             quoted = QUOTED_SCALAR_RE.match(raw, position)
             if not quoted:
-                return raw if before == 0 or raw[before] == "," else ""
+                item = len(expected) == 1 and (before == 0 or raw[before] == ",")
+                return raw if item else ""
             position = closed = quoted.end() - 1
         elif char in "[{":
             expected.append("]" if char == "[" else "}")
@@ -592,8 +602,13 @@ def parse_simple_yaml(lines):
                 raise FrontmatterError("%s: unterminated inline list" % label)
             inner = flow[1:-1].strip()
             # i is already past this line, so its file line number is i + 1.
-            data[key] = [_list_item(p, label, i + 1)
-                         for p in _split_flow_items(inner)] if inner else []
+            parts = _split_flow_items(inner) if inner else []
+            data[key] = [_list_item(part, label, i + 1) for part, _ in parts]
+            if any(nested for _, nested in parts):
+                raise FrontmatterError(
+                    "%s: line %d: a nested list or mapping with several entries "
+                    "is not supported in an inline list by this validator"
+                    % (label, i + 1), TOOLKIT, kind="unsupported")
         else:
             data[key] = _plain_scalar(raw, key)
     return data

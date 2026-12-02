@@ -3194,6 +3194,37 @@ class ContractCase(FixtureBase):
                 self.edit(AGENT, "tools: Read, Glob, Grep", field)
                 self.assertNotIn("Marker7Q", self.assert_finding(rule, AGENT))
 
+    def test_contract_yaml_nested_collection_with_a_comma(self):
+        name = "name: android-select-architecture"
+        originals = {path: (self.fixture / path).read_text(encoding="utf-8")
+                     for path in (AGENT, SKILL)}
+        for path, key, old, new in [
+                (AGENT, "tools", "tools: Read, Glob, Grep", "tools: "),
+                (SKILL, "allowed-tools", name, name + "\nallowed-tools: ")]:
+            for value, rule in [
+                    ('[[Read, "Glob"], Grep]', "AAT-STRUCT-023"),
+                    ('[[Read, "Marker7Q"], Grep] # note', "AAT-STRUCT-023"),
+                    ("[[Read, 'Glob'], Marker7Q]", "AAT-STRUCT-023"),
+                    ("[Grep, [Read, Marker7Q]]", "AAT-STRUCT-023"),
+                    ("[Grep, {Read: x, 'Glob': Marker7Q}]", "AAT-STRUCT-023"),
+                    ("[[[Read], [Marker7Q, Glob]], Grep]", "AAT-STRUCT-023"),
+                    # A quoted item that is malformed is still reported as such.
+                    ('[[Read, "Marker7Q], Grep]', "AAT-STRUCT-021"),
+                    ('[[Read, Glob], "Marker7Q]', "AAT-STRUCT-021"),
+                    ('["Read" [Glob, Marker7Q]]', "AAT-STRUCT-021")]:
+                with self.subTest(key=key, value=value):
+                    self.write(path, originals[path])
+                    self.edit(path, old, new + value)
+                    message = self.assert_finding(rule, path)
+                    self.assertIn("'%s': " % key, message)
+                    for text in ("Read", "Glob", "Grep", "Marker7Q"):
+                        self.assertNotIn(text, message)
+                    if rule == "AAT-STRUCT-023":
+                        self.assertIn("nested list or mapping", message)
+                        for text in ("quote", "not closed", "unterminated"):
+                            self.assertNotIn(text, message)
+            self.write(path, originals[path])
+
     def test_contract_duplicate_component_ids(self):
         copy = ".claude/agents/second-agent.md"
         shutil.copy2(str(self.fixture / AGENT), str(self.fixture / copy))
@@ -3928,8 +3959,8 @@ class LinkAndRootCase(FixtureBase):
                 "import validate_toolkit as v; problems = []; "
                 "files, _ = v._lexical_walk(sys.argv[2], problems=problems); "
                 "found, _ = v.validate_diagnostics(sys.argv[2]); "
-                "bad = [d for d in found if d['ruleId'] == 'AAT-STRUCT-004']; "
-                "assert not problems and not bad, (problems, bad); "
+                "errors = [d for d in found if d['severity'] == 'error']; "
+                "assert not problems and not errors, (problems, errors); "
                 "assert sys.argv[3] in files")
         result = subprocess.run(
             [sys.executable, "-B", "-c", code, str(SCRIPTS), str(self.fixture),

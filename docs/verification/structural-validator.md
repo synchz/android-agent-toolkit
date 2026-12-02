@@ -62,6 +62,9 @@ YAML:
   gives `AAT-STRUCT-021` with the line number, and so does text after the closing
   quote other than a comment or a mapping colon and value. A comma inside a
   quoted item does not split it.
+- In an inline list, an item that is a list or mapping with a comma outside
+  quotes is not split and gives `AAT-STRUCT-023`. Without such a comma it stays
+  text.
 - A duplicate key is rejected with `AAT-STRUCT-022`. Parser messages give line
   numbers and fingerprints of unknown keys, never values.
 
@@ -225,6 +228,8 @@ Syntax:
 - A list item that opens with a quote and does not close it, or has other text
   after the closing quote, is malformed (`AAT-STRUCT-021`). A comma inside a
   quoted item does not split it.
+- In an inline list, a nested list or mapping with several entries is
+  unsupported (`AAT-STRUCT-023`). It was split at its commas before.
 - The validator docstring lists the supported YAML subset.
 
 Hardening:
