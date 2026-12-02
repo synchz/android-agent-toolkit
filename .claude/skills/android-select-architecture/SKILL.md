@@ -1,6 +1,6 @@
 ---
 name: android-select-architecture
-description: Select, record and scaffold a layered modular architecture for a new or early-stage Android app built with Kotlin and Jetpack Compose. Use when starting an Android project, choosing module boundaries, deciding between a single-module and multi-module structure, or preparing the foundation before the first feature is built.
+description: Select, record and scaffold a layered modular architecture for a new or early-stage Android app built with Kotlin and Jetpack Compose. Use when starting an Android project, choosing module boundaries, deciding between a single-module and multi-module structure, or preparing the foundation before the first feature is built. It also applies when reviewing or extending the module structure of an existing Android app before changing it.
 argument-hint: "[project-path] [first-feature-name]"
 ---
 
@@ -29,9 +29,40 @@ progress, and ask for all of them in one message.
 | App name and base package | Existing `settings.gradle(.kts)`, `namespace`/`applicationId`; otherwise ask. |
 | First feature name | Argument or the user's request. Use the user's name for it everywhere (module, package, classes). Never substitute an example name. |
 | Feature scope | What the first feature must do and what is explicitly out of scope. |
+| Scale signals | Expected number of features, team size, offline or sync needs and expected lifetime of the app. Used in step 3. When absent, step 2 names which are missing. |
 | Existing files | Inspect; never assume an empty directory. |
+| Existing architecture records | ADRs, `docs/architecture/`, `CLAUDE.md` or other docs that already record a structure. Read them in step 1. A recorded decision is a constraint unless the user asks to revisit it. |
 | Environment | Which of JDK, Android SDK, Gradle wrapper and device/emulator are actually available. |
 | Architecture preferences | Stated constraints such as single module, a different DI library, or minimum SDK. Stated preferences override this skill's defaults. |
+
+## Rules and defaults
+
+Architecture rules apply to newly recommended structures. In an existing
+project, identify and report deviations without treating them as automatic
+reasons to restructure, and preserve accepted architecture decisions unless the
+user approves a justified change. Operational safeguards apply in every
+project. Defaults are recommendations that the user or the project can
+override; record the reason in the decision.
+
+Architecture rules:
+
+- The domain layer stays free of Android framework, Compose, Hilt modules, persistence and network types.
+- Feature code does not depend on data implementations or on other features.
+
+Operational safeguards:
+
+- Never hand-write or fabricate a Gradle wrapper.
+- Do not write versions from memory.
+- A check that did not run is never reported as passed.
+- Existing code is not restructured as a side effect of this skill.
+
+Defaults:
+
+- The variant chosen in step 3.
+- Hilt for dependency injection.
+- An in-memory first data source.
+- The module names used in the reference.
+- The decision record path, `docs/architecture/001-architecture-decision.md`, when the project has no decisions location.
 
 ## Procedure
 
@@ -39,15 +70,17 @@ progress, and ask for all of them in one message.
 
 Read before deciding. Record what you found, including what is absent.
 
-- Top-level layout, `settings.gradle(.kts)`, included modules, `gradle/libs.versions.toml`, Gradle wrapper version, existing `CLAUDE.md` and docs.
+- Top-level layout, `settings.gradle(.kts)`, included modules, `gradle/libs.versions.toml`, Gradle wrapper version, existing `CLAUDE.md` and docs, and existing architecture records (ADRs, `docs/architecture/`).
 - For each existing module: applied plugins, dependencies on other modules, DI, navigation and UI approach.
 - Git state. If there are uncommitted user changes, do not overwrite or revert them; work around them or ask.
 - Environment: run version checks (`java -version`, the Gradle wrapper with `--version`, `adb version`) and note each tool as available, missing or not checked. Do not infer availability.
 
 If the project already has several modules or substantial code, stop treating
-this as a greenfield selection. Summarise the existing structure, compare it
-with the reference, and propose incremental changes for the user to approve.
-Do not restructure existing code as a side effect of this skill.
+this as a greenfield selection. Summarise the existing structure and cite the
+existing records, compare it with the reference, and say which differences are
+worth changing now and why. Propose incremental changes for the user to
+approve. Keeping the current structure is a valid outcome. Do not restructure
+existing code as a side effect of this skill.
 
 ### 2. Resolve blocking decisions
 
@@ -56,13 +89,24 @@ project: base package, first feature name, minimum SDK when nothing sets it,
 or a DI/persistence preference the user hinted at. State the default you will
 use for anything you do not ask about.
 
+Before deciding, list the missing requirements that would change the variant
+or a module boundary, for example expected size, persistence or sync, minimum
+SDK or DI preference, and name which scale signals are missing. Ask for those
+in one message. For the rest, state the assumption you use. If a missing
+requirement would change the variant, do not record a decision that depends on
+it as settled: ask, or record it as an open question together with the
+assumption.
+
 ### 3. Decide
 
 Choose one variant from the reference (single module with packages, three
 modules, or the five-module default) and justify it against this app's
 expected size, team, number of features and build needs. The five-module
 structure is a default for apps expected to grow, not a requirement. If a
-simpler variant fits, choose it and say what would trigger moving up.
+simpler variant fits, choose it and say what would trigger moving up. A small
+app with one planned feature, one developer and no shared UI should normally
+get the single-module or three-module variant; choosing five modules needs a
+reason stated from this app.
 
 For the chosen variant, write down:
 
@@ -84,10 +128,13 @@ Before generating code, write the decision into the target project, in its
 existing decisions/docs location if it has one, otherwise
 `docs/architecture/001-architecture-decision.md`. Include: context, chosen
 variant, module table with dependencies, rejected alternatives with reasons,
-deferred items and the checks that will show the structure holds.
+deferred items, open questions with the assumption used, and the checks that
+will show the structure holds.
 
-Present the decision and the list of files you intend to create. If the user
-has not already asked you to scaffold, wait for confirmation here.
+Present the decision: the recommendation, the reasons tied to this app, what
+would trigger a different variant, and the open questions. Also present the
+list of files you intend to create. If the user has not already asked you to
+scaffold, wait for confirmation here.
 
 ### 5. Scaffold
 
