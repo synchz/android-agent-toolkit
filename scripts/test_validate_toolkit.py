@@ -10,8 +10,10 @@ working tree is modified. Standard library only.
 """
 
 import ast
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1025,16 +1027,16 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn(self._tmp.name, result.stdout + result.stderr)
 
     def test_walk_error_is_reported_with_a_relative_path(self):
-        real = os.walk
+        real = os.scandir
+        gone = self.fixture.resolve() / "docs" / "gone"
+        gone.mkdir()
 
-        def failing(top, *args, **kwargs):
-            onerror = kwargs.get("onerror")
-            if onerror is not None and Path(top) == self.fixture.resolve():
-                onerror(PermissionError(
-                    13, "Permission denied", str(self.fixture / "docs" / "gone")))
-            return real(top, *args, **kwargs)
+        def failing(top):
+            if str(top) == str(gone):
+                raise PermissionError(13, "Permission denied", str(gone))
+            return real(top)
 
-        with mock.patch.object(validate_toolkit.os, "walk", failing):
+        with mock.patch.object(validate_toolkit.os, "scandir", failing):
             errors = self.errors()
         self.assertTrue(any("docs/gone: directory cannot be listed" in e
                             for e in errors), errors)
@@ -2673,6 +2675,576 @@ class PluginBoundaryCase(unittest.TestCase):
                          ".claude/CLAUDE.local.md", ".claude/sub/CLAUDE.md"):
             with self.subTest(relative=relative):
                 self.assertIsNotNone(validate_toolkit.private_path_reason(relative))
+
+
+def json_findings(stdout):
+    """The diagnostics in a --format json document."""
+    return json.loads(stdout)["diagnostics"]
+
+
+def diagnostic_key(found):
+    return (found["path"], found["ruleId"], found["severity"], found["message"])
+
+
+class ContractCase(FixtureBase):
+    """The public contract: rule IDs, severities, paths, formats, exit codes."""
+
+    def assert_no_traceback(self, result):
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def assert_finding(self, rule, path, severity="error"):
+        """Run the JSON format and return the message of the first finding
+        with this rule, path and severity."""
+        result = self.run_cli("--format", "json")
+        self.assert_no_traceback(result)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        found = json_findings(result.stdout)
+        matching = [d["message"] for d in found
+                    if (d["ruleId"], d["path"], d["severity"])
+                    == (rule, path, severity)]
+        self.assertTrue(matching, "no %s %s at %s in %r"
+                        % (severity, rule, path, found))
+        return matching[0]
+
+    def test_contract_valid_fixture(self):
+        text = self.run_cli()
+        self.assertEqual(text.returncode, 0, text.stdout + text.stderr)
+        result = self.run_cli("--format", "json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        document = json.loads(result.stdout)
+        self.assertIs(document["ok"], True)
+        self.assertEqual(document["diagnostics"], [])
+
+    def test_contract_missing_manifest(self):
+        (self.fixture / MANIFEST).unlink()
+        message = self.assert_finding("AAT-STRUCT-010", MANIFEST)
+        self.assertTrue(message.startswith("required file is missing; create it"))
+        self.assertIn("a JSON object with at least 'name'", message)
+        text = self.run_cli()
+        self.assertEqual(text.returncode, 1)
+        lines = [line for line in text.stdout.splitlines()
+                 if line.startswith("ERROR [toolkit] %s: required file is missing"
+                                    % MANIFEST)]
+        self.assertEqual(len(lines), 1, text.stdout)
+        self.assertTrue(lines[0].endswith(" [AAT-STRUCT-010]"), lines[0])
+
+    def test_contract_malformed_manifest(self):
+        self.write(MANIFEST, "{not json")
+        self.assertEqual(self.assert_finding("AAT-STRUCT-050", MANIFEST),
+                         "not valid JSON")
+        self.assert_no_traceback(self.run_cli())
+
+    def test_contract_missing_skill_md(self):
+        (self.fixture / SKILL).unlink()
+        message = self.assert_finding("AAT-STRUCT-028", SKILL.rsplit("/", 1)[0])
+        self.assertIn("create SKILL.md", message)
+        self.assertIn("'name'", message)
+        self.assertIn("'description'", message)
+        self.assertIn("create it at this path",
+                      self.assert_finding("AAT-STRUCT-010", SKILL))
+
+    def test_contract_missing_required_metadata(self):
+        for relative, field, rule in [(SKILL, "description", "AAT-STRUCT-035"),
+                                      (AGENT, "name", "AAT-STRUCT-040")]:
+            with self.subTest(file=relative, field=field):
+                path = self.fixture / relative
+                original = path.read_text(encoding="utf-8")
+                kept = [line for line in original.splitlines(keepends=True)
+                        if not line.startswith(field + ":")]
+                self.assertLess(len(kept), len(original.splitlines()))
+                try:
+                    path.write_text("".join(kept), encoding="utf-8")
+                    message = self.assert_finding(rule, relative)
+                    self.assertIn("'%s' is required" % field, message)
+                finally:
+                    path.write_text(original, encoding="utf-8")
+
+    def test_contract_malformed_yaml(self):
+        name = "name: android-select-architecture\n"
+        tail = "description: A description.\n---\n\nBody.\n"
+        tag = 'name: !!python/object/apply:os.system ["touch pwned"]\n'
+        corpus = [
+            ("unclosed", "---\n" + name, "AAT-STRUCT-020"),
+            ("tab indentation", "---\n" + name + "\tkey: x\n" + tail, "AAT-STRUCT-021"),
+            ("unterminated quote", '---\nname: "android\n' + tail, "AAT-STRUCT-021"),
+            ("python tag", "---\n" + tag + tail, "AAT-STRUCT-023"),
+            ("long line", "---\n" + name + "description: " + "a" * 200000
+             + "\n---\n\nBody.\n", "AAT-STRUCT-036"),
+            ("binary", bytes(range(256)) * 16, "AAT-STRUCT-003"),
+            ("deep indentation", "---\n" + name + "metadata:\n"
+             + "".join(" " * n + "k:\n" for n in range(1, 400)) + tail,
+             "AAT-STRUCT-023"),
+        ]
+        path = self.fixture / SKILL
+        original = path.read_bytes()
+        work = self.outside("cwd/marker").parent
+        for label, content, rule in corpus:
+            with self.subTest(case=label):
+                data = content if isinstance(content, bytes) else content.encode("utf-8")
+                try:
+                    path.write_bytes(data)
+                    result = self.run_cli(cwd=str(work), timeout=120)
+                    self.assert_no_traceback(result)
+                    self.assert_finding(rule, SKILL)
+                    for base in (self.fixture, work, Path.cwd()):
+                        self.assertEqual(list(base.rglob("pwned")), [])
+                finally:
+                    path.write_bytes(original)
+
+    def test_contract_duplicate_component_ids(self):
+        copy = ".claude/agents/second-agent.md"
+        shutil.copy2(str(self.fixture / AGENT), str(self.fixture / copy))
+        message = self.assert_finding("AAT-STRUCT-071", copy)
+        self.assertIn("also used by " + AGENT, message)
+
+    def test_contract_broken_internal_reference(self):
+        self.append("docs/architecture.md", "\nSee [x](no-such-file.md).\n")
+        message = self.assert_finding("AAT-STRUCT-080", "docs/architecture.md")
+        self.assertIn("broken link", message)
+
+    def test_contract_traversal_attempt(self):
+        marker = "Outside" + "Marker" + "K4w8"
+        external = self.outside("outside.md")
+        external.write_text(marker + "\n", encoding="utf-8")
+        self.append("docs/architecture.md", "\n[x](../../outside/outside.md)\n")
+        data = json.loads((self.fixture / MANIFEST).read_text(encoding="utf-8"))
+        data["skills"] = "./../outside/"
+        data["agents"].append("./../outside/outside.md")
+        self.write(MANIFEST, json.dumps(data) + "\n")
+        self.assertIn("link leaves the repository",
+                      self.assert_finding("AAT-STRUCT-013", "docs/architecture.md"))
+        self.assertIn("must not contain '..'",
+                      self.assert_finding("AAT-STRUCT-015", MANIFEST))
+        for extra in ((), ("--format", "json")):
+            result = self.run_cli(*extra)
+            self.assertNotIn(marker, result.stdout + result.stderr)
+
+        touched = []
+
+        def spy(real):
+            def record(path, *args, **kwargs):
+                touched.append(os.path.realpath(str(path)))
+                return real(path, *args, **kwargs)
+            return record
+
+        with mock.patch.object(Path, "exists", spy(Path.exists)), \
+                mock.patch.object(Path, "is_file", spy(Path.is_file)), \
+                mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
+                mock.patch.object(Path, "read_text", spy(Path.read_text)), \
+                mock.patch("builtins.open", spy(open)):
+            self.errors()
+        self.assertTrue(touched, "fixture precondition: nothing was recorded")
+        outside = os.path.realpath(str(external.parent))
+        self.assertEqual([p for p in touched if p.startswith(outside)], [])
+
+    def test_contract_symlink_escape(self):
+        marker = "Outside" + "Marker" + "K4w8"
+        external = self.outside("outside.md")
+        external.write_text("---\n%s: x\n---\n[%s](missing.md)\n" % (marker, marker),
+                            encoding="utf-8")
+        self.symlink("docs/escape.md", external)
+        self.assertIn("not followed",
+                      self.assert_finding("AAT-STRUCT-011", "docs/escape.md"))
+        for extra in ((), ("--format", "json")):
+            result = self.run_cli(*extra)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn(marker, result.stdout + result.stderr)
+            self.assertNotIn(self._tmp.name, result.stdout + result.stderr)
+        findings = json_findings(result.stdout)
+        self.assertEqual([d["ruleId"] for d in findings
+                          if d["path"] == "docs/escape.md"], ["AAT-STRUCT-011"])
+
+    def several_errors(self):
+        self.append("docs/architecture.md", "\n[x](b-missing.md) [y](a-missing.md)\n")
+        (self.fixture / "NOTICE").unlink()
+        self.write(".env", "X=1\n")
+        self.write("docs/settings.gradle", "x\n")
+        self.write(MARKETPLACE, "[]\n")
+        (self.fixture / "docs" / "data.bin").write_bytes(b"\xff\xfe\x00")
+
+    def test_contract_deterministic_ordering(self):
+        self.several_errors()
+        first = self.run_cli("--format", "json")
+        second = self.run_cli("--format", "json")
+        self.assertEqual(first.returncode, 1, first.stderr)
+        self.assertEqual(first.stdout, second.stdout)
+        findings = json_findings(first.stdout)
+        self.assertGreater(len({d["path"] for d in findings}), 3)
+        self.assertEqual(findings, sorted(findings, key=diagnostic_key))
+        with scrubbed_git_environ():
+            direct, mode = validate_toolkit.validate_diagnostics(self.fixture)
+        self.assertEqual(direct, findings)
+        self.assertEqual(mode, json.loads(first.stdout)["fileSet"])
+
+    def test_contract_json_output(self):
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                if broken:
+                    self.several_errors()
+                result = self.run_cli("--format", "json")
+                self.assertEqual(result.stderr, "")
+                document = json.loads(result.stdout)
+                self.assertEqual(set(document), {
+                    "schemaVersion", "tool", "ok", "fileSet", "summary",
+                    "diagnostics"})
+                self.assertEqual(document["schemaVersion"], 1)
+                self.assertIs(type(document["schemaVersion"]), int)
+                self.assertEqual(document["tool"], "validate_toolkit")
+                self.assertIs(document["ok"], not broken)
+                self.assertIn(document["fileSet"], ("git", "tree"))
+                self.assertEqual(set(document["summary"]), {"errors", "warnings"})
+                self.assertIsInstance(document["diagnostics"], list)
+                for found in document["diagnostics"]:
+                    self.assertEqual(set(found), {"ruleId", "severity", "source",
+                                                  "path", "message"})
+                    self.assertTrue(all(type(v) is str for v in found.values()), found)
+                    self.assertRegex(found["ruleId"], r"^AAT-STRUCT-\d{3}$")
+                    self.assertIn(found["ruleId"], validate_toolkit.RULES)
+                    self.assertIn(found["severity"], {"error", "warning"})
+                    self.assertIn(found["source"], {"claude", "toolkit"})
+                    self.assertFalse(os.path.isabs(found["path"]), found)
+                    self.assertNotIn("\\", found["path"])
+                    self.assertNotIn("..", found["path"].split("/"))
+                counts = {"errors": 0, "warnings": 0}
+                for found in document["diagnostics"]:
+                    counts[found["severity"] + "s"] += 1
+                self.assertEqual(document["summary"], counts)
+                self.assertEqual(result.returncode, 0 if document["ok"] else 1)
+                if broken:
+                    self.assertTrue(counts["errors"] and counts["warnings"], counts)
+                    self.assertIn("claude", {d["source"]
+                                             for d in document["diagnostics"]})
+
+
+class LinkAndRootCase(FixtureBase):
+    """Links never count as files and are never followed; an inaccessible
+    root is a usage error."""
+
+    MARKER = "Outside" + "Marker" + "K4w8"
+
+    def findings(self):
+        with scrubbed_git_environ():
+            return validate_toolkit.validate_diagnostics(self.fixture)[0]
+
+    @contextlib.contextmanager
+    def no_outside_stat(self):
+        """Fail when a call that follows links reaches the outside directory."""
+        outside = os.path.realpath(str(Path(self._tmp.name) / "outside"))
+        touched = []
+
+        def spy(real):
+            def record(path, *args, **kwargs):
+                if os.path.realpath(str(path)).startswith(outside):
+                    touched.append(str(path))
+                return real(path, *args, **kwargs)
+            return record
+
+        with mock.patch.object(Path, "exists", spy(Path.exists)), \
+                mock.patch.object(Path, "is_file", spy(Path.is_file)), \
+                mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
+                mock.patch.object(Path, "read_text", spy(Path.read_text)), \
+                mock.patch("builtins.open", spy(open)):
+            yield
+        self.assertEqual(touched, [])
+
+    def replace_with_link(self, relative, dangling):
+        target = self.outside("target")
+        path = self.fixture / relative
+        if not dangling:
+            shutil.copy2(str(path), str(target))
+        path.unlink()
+        self.symlink(relative, target)
+
+    def test_required_file_that_is_a_link_is_missing(self):
+        for dangling in (True, False):
+            with self.subTest(dangling=dangling):
+                self.tearDown()
+                self.setUp()
+                self.replace_with_link("NOTICE", dangling)
+                with self.no_outside_stat():
+                    found = [d for d in self.findings() if d["path"] == "NOTICE"]
+                self.assertEqual([(d["ruleId"], d["severity"]) for d in found],
+                                 [("AAT-STRUCT-010", "error"),
+                                  ("AAT-STRUCT-011", "error")])
+                self.assertTrue(found[0]["message"].startswith(
+                    "required file is missing; a link does not count as the "
+                    "required file"), found)
+
+    def test_marketplace_source_manifest_that_is_a_link_is_missing(self):
+        for dangling in (True, False):
+            with self.subTest(dangling=dangling):
+                self.tearDown()
+                self.setUp()
+                self.replace_with_link(MANIFEST, dangling)
+                with self.no_outside_stat():
+                    found = self.findings()
+                self.assertIn(
+                    (MARKETPLACE, "AAT-STRUCT-083", "error",
+                     "plugin entry 'source' does not contain "
+                     ".claude-plugin/plugin.json"),
+                    [diagnostic_key(d) for d in found])
+                self.assertEqual([d["ruleId"] for d in found if d["path"] == MANIFEST],
+                                 ["AAT-STRUCT-010", "AAT-STRUCT-011"])
+
+    def test_link_in_an_unlistable_directory_is_not_followed(self):
+        if os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0:
+            self.skipTest("directory permissions are not enforced here")
+        external = self.outside("outside.md")
+        external.write_text("---\n%s: x\n---\n[%s](missing.md)\n"
+                            % (self.MARKER, self.MARKER), encoding="utf-8")
+        skill = ".claude/skills/sealed"
+        self.symlink(skill + "/SKILL.md", external)
+        self.append("docs/architecture.md", "\n[x](../%s/SKILL.md)\n" % skill)
+        sealed = self.fixture / skill
+        sealed.chmod(0o311)
+        try:
+            if os.access(str(sealed), os.R_OK):
+                self.skipTest("directory permissions are not enforced here")
+            with scrubbed_git_environ():
+                mode = validate_toolkit.publishable_files(self.fixture).mode
+            with self.no_outside_stat():
+                found = self.findings()
+            results = [self.run_cli(), self.run_cli("--format", "json")]
+        finally:
+            sealed.chmod(0o755)
+        self.assertEqual(mode, "tree")
+        # No finding may come from the linked content, and none is internal.
+        self.assertEqual([(d["path"], d["ruleId"]) for d in found],
+                         [(skill, "AAT-STRUCT-004")])
+        for result in results:
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, output)
+            for text in (self.MARKER, fingerprint(self.MARKER), self._tmp.name,
+                         "Traceback"):
+                self.assertNotIn(text, output)
+
+    def test_read_refuses_a_link(self):
+        external = self.outside("outside.md")
+        external.write_text(self.MARKER, encoding="utf-8")
+        self.symlink("docs/escape.md", external)
+        validator = validate_toolkit.Validator(self.fixture)
+        with self.no_outside_stat():
+            self.assertIsNone(validator.read(validator.root / "docs" / "escape.md"))
+        self.assertEqual([d["ruleId"] for d in validator.diagnostics],
+                         ["AAT-STRUCT-003"])
+
+    def test_lexical_walk_never_stats_a_link_target(self):
+        external = self.outside("dir/inner.md")
+        external.write_text("x\n", encoding="utf-8")
+        self.symlink("docs/dirlink", external.parent)
+        self.symlink("docs/filelink.md", external)
+        self.symlink("docs/dangling.md", self.outside("none.md"))
+        real = os.scandir
+        followed = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name, self.path, self.entry = entry.name, entry.path, entry
+
+            def is_symlink(self):
+                return self.entry.is_symlink()
+
+            def is_dir(self, *, follow_symlinks=True):
+                if follow_symlinks:
+                    followed.append(self.path)
+                return self.entry.is_dir(follow_symlinks=follow_symlinks)
+
+        @contextlib.contextmanager
+        def scandir(path):
+            with real(path) as listing:
+                yield [Entry(entry) for entry in listing]
+
+        with mock.patch.object(validate_toolkit.os, "scandir", scandir):
+            files, links = validate_toolkit._lexical_walk(self.fixture)
+        self.assertEqual(followed, [])
+        self.assertEqual(links, ["docs/dangling.md", "docs/dirlink",
+                                 "docs/filelink.md"])
+        # The independent os.walk result, without the links.
+        expected = []
+        for current, _, names in os.walk(str(self.fixture)):
+            expected += [Path(current, n).relative_to(self.fixture).as_posix()
+                         for n in names if not Path(current, n).is_symlink()]
+        self.assertEqual(files, sorted(expected))
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with scrubbed_git_environ(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = validate_toolkit.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_inaccessible_root_is_a_usage_error(self):
+        failure = PermissionError(13, "secret", "/abs/path")
+        for method in ("is_dir", "resolve"):
+            for argv in ((), ("--root", str(self.fixture)),
+                         ("--root", str(self.fixture), "--format", "json")):
+                with self.subTest(method=method, argv=argv):
+                    with mock.patch.object(Path, method, side_effect=failure):
+                        code, out, err = self.run_main(*argv)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertEqual(err, "usage error: root cannot be accessed "
+                                          "(PermissionError)\n")
+
+    def test_inaccessible_root_in_the_constructor_is_redacted(self):
+        failure = PermissionError(13, "secret", "/abs/path")
+        with mock.patch.object(Path, "resolve", side_effect=failure):
+            with self.assertRaises(validate_toolkit.RootError) as caught:
+                validate_toolkit.Validator(self.fixture)
+        self.assertEqual(str(caught.exception),
+                         "root cannot be accessed (PermissionError)")
+        self.assertTrue(caught.exception.__suppress_context__)
+
+    def test_rule_is_required_and_keyword_only(self):
+        validator = validate_toolkit.Validator(self.fixture)
+        for report in (validator.error, validator.warn):
+            with self.assertRaises(TypeError):
+                report(validator.root, "message")
+            with self.assertRaises(TypeError):
+                report(validator.root, "message", "toolkit", "AAT-STRUCT-001")
+        self.assertEqual(validator.diagnostics, [])
+
+
+class RuleRegistryCase(unittest.TestCase):
+    """RULES, the call sites and docs/validator-rules.md agree."""
+
+    def setUp(self):
+        source = (SCRIPTS / "validate_toolkit.py").read_text(encoding="utf-8")
+        self.tree = ast.parse(source)
+
+    def reports(self):
+        for node in ast.walk(self.tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("error", "warn")
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "self"):
+                yield node
+
+    def test_rule_registry_call_sites_pass_a_registered_literal(self):
+        calls = list(self.reports())
+        self.assertGreater(len(calls), 50)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                values = [k.value for k in call.keywords if k.arg == "rule"]
+                self.assertEqual(len(values), 1)
+                self.assertIsInstance(values[0], ast.Constant)
+                self.assertIn(values[0].value, validate_toolkit.RULES)
+
+    def test_rule_registry_ids_are_all_used(self):
+        used = {k.value.value for call in self.reports() for k in call.keywords
+                if k.arg == "rule" and isinstance(k.value, ast.Constant)}
+        self.assertEqual(set(validate_toolkit.RULES) - used, set())
+
+    def test_rule_registry_ids_are_unique_and_well_formed(self):
+        # Read the literal: a duplicate key would vanish from the dict itself.
+        literals = [node.value for node in self.tree.body
+                    if isinstance(node, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "RULES"
+                            for t in node.targets)]
+        self.assertEqual(len(literals), 1)
+        ids = [key.value for key in literals[0].keys]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(ids, sorted(ids))
+        for rule in ids:
+            self.assertRegex(rule, r"^AAT-STRUCT-\d{3}$")
+            title = validate_toolkit.RULES[rule]
+            self.assertTrue(title.strip())
+            self.assertNotIn("\n", title)
+
+    def test_rule_registry_matches_the_documentation(self):
+        text = (ROOT / "docs" / "validator-rules.md").read_text(encoding="utf-8")
+        rows = re.findall(r"^\| (AAT-STRUCT-\d+) \|", text, re.MULTILINE)
+        self.assertEqual(rows, list(validate_toolkit.RULES))
+        self.assertEqual(set(re.findall(r"AAT-STRUCT-\d+", text)),
+                         set(validate_toolkit.RULES))
+
+
+class InternalErrorCase(FixtureBase):
+    """An exception inside one check is contained and redacted."""
+
+    def run_main(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with scrubbed_git_environ(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = validate_toolkit.main(["--root", str(self.fixture)] + list(extra))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_internal_error_in_one_check_is_contained(self):
+        self.append("docs/architecture.md", "\n[x](no-such-file.md)\n")
+        failure = RuntimeError("secret /abs/path")
+        for extra in ((), ("--format", "json")):
+            with self.subTest(extra=extra):
+                with mock.patch.object(validate_toolkit.Validator,
+                                       "check_required_files", side_effect=failure):
+                    code, out, err = self.run_main(*extra)
+                self.assertEqual(code, 1)
+                for text in ("AAT-STRUCT-001", "AAT-STRUCT-080",
+                             "internal validator error in check_required_files "
+                             "(RuntimeError); the structure was not fully checked"):
+                    self.assertIn(text, out)
+                for text in ("Traceback", "secret", "/abs/path"):
+                    self.assertNotIn(text, out + err)
+        found = [d for d in json_findings(out) if d["ruleId"] == "AAT-STRUCT-001"]
+        self.assertEqual([(d["path"], d["severity"]) for d in found], [(".", "error")])
+
+    def test_internal_error_in_every_check_is_contained(self):
+        names = [n for n in vars(validate_toolkit.Validator)
+                 if n.startswith("check_") and n != "check_skill_resources_linked"]
+        for name in names:
+            with self.subTest(check=name):
+                with mock.patch.object(validate_toolkit.Validator, name,
+                                       side_effect=RecursionError("Marker7Q")):
+                    code, out, err = self.run_main("--format", "json")
+                self.assertEqual(code, 1)
+                self.assertEqual([d["ruleId"] for d in json_findings(out)],
+                                 ["AAT-STRUCT-001"])
+                self.assertNotIn("Marker7Q", out + err)
+
+    def test_internal_error_in_the_file_set_is_contained(self):
+        with mock.patch.object(validate_toolkit, "publishable_files",
+                               side_effect=RuntimeError("secret")):
+            code, out, err = self.run_main("--format", "json")
+        self.assertEqual(code, 1)
+        self.assertEqual([d["ruleId"] for d in json_findings(out)],
+                         ["AAT-STRUCT-001"])
+        self.assertNotIn("secret", out + err)
+
+    def test_internal_error_in_check_links_still_follows_no_link(self):
+        external = self.outside("linked/SKILL.md")
+        external.write_text("not frontmatter\n", encoding="utf-8")
+        self.symlink(".claude/skills/linked", external.parent)
+        with mock.patch.object(validate_toolkit.Validator, "check_links",
+                               side_effect=RuntimeError("x")):
+            _, out, _ = self.run_main("--format", "json")
+        self.assertEqual([d for d in json_findings(out)
+                          if d["path"].startswith(".claude/skills/linked")], [])
+
+    def test_deeply_nested_json_is_contained(self):
+        self.write(MANIFEST, "[" * 200000)
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def test_undecodable_file_name_does_not_crash_text_output(self):
+        directory = os.fsencode(str(self.fixture / "docs"))
+        try:
+            with open(os.path.join(directory, b"bad-\xff.pem"), "wb"):
+                pass
+        except (OSError, ValueError):
+            self.skipTest("filesystem refuses undecodable names")
+        for extra in ((), ("--format", "json")):
+            result = self.run_cli(*extra)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("AAT-STRUCT-091", result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_allowlist_path_outside_the_root_is_not_printed(self):
+        key = ("../elsewhere.md", "secret-github-token", "0" * 12)
+        with scrubbed_git_environ():
+            found, _ = validate_toolkit.validate_diagnostics(
+                self.fixture, allowlist={key: "reason"})
+        self.assertEqual([(d["ruleId"], d["path"]) for d in found],
+                         [("AAT-STRUCT-099", ".")])
 
 
 if __name__ == "__main__":

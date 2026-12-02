@@ -2,15 +2,21 @@
 """Structural validator for android-agent-toolkit.
 
 Usage:
-    python scripts/validate_toolkit.py [--root PATH]
+    python scripts/validate_toolkit.py [--root PATH] [--format {text,json}]
 
 Exit codes:
     0  no structural errors found
     1  one or more structural errors, each printed as
-       "ERROR [<source>] <path>: <message>"
+       "ERROR [<source>] <path>: <message> [<rule id>]"
     2  usage error (for example, the root directory does not exist)
 
 Requires Python 3.11+ and the standard library only.
+
+Every finding carries a stable rule ID, AAT-STRUCT-NNN. RULES holds the
+registry and docs/validator-rules.md explains each ID. --format json prints one
+JSON document with the findings in a fixed order. An unexpected exception
+inside one check is reported as AAT-STRUCT-001, without exception text, and the
+remaining checks still run.
 
 Every finding carries a source tag:
     [claude]   a documented Claude Code requirement or behaviour. Breaking it
@@ -41,7 +47,7 @@ on 2026-11-12):
       reference, read 2026-12-02)
 
 Toolkit conventions checked (stricter than Claude Code):
-    - required files exist
+    - required files exist; a link does not count as the file
     - plugin manifest (.claude-plugin/plugin.json): name follows the naming
       convention; version, description, author.name and license are present;
       only known keys (hooks, mcpServers, commands, engines and network are
@@ -169,6 +175,29 @@ REQUIRED_FILES = [
     "scripts/validate_toolkit.py",
 ]
 
+# What a missing required file must contain, printed with the error.
+_SKILL_HINT = ("Markdown instructions that start with frontmatter holding "
+               "'name', equal to the directory name, and 'description'")
+REQUIRED_FILE_HINTS = {
+    "README.md": "the project overview: what the toolkit is, its capabilities, "
+                 "workflow and limitations",
+    "LICENSE": "the full license text; it must agree with 'license' in "
+               ".claude-plugin/plugin.json",
+    ".claude-plugin/plugin.json":
+        "a JSON object with at least 'name'; this toolkit also requires "
+        "'version', 'description', 'author' with a 'name', 'license', 'skills' "
+        "and 'agents'",
+    ".claude-plugin/marketplace.json":
+        "a JSON object with 'name', 'owner' with a 'name', and 'plugins' "
+        "listing one plugin with 'name', 'source' './' and 'description'",
+    ".claude/skills/android-select-architecture/SKILL.md": _SKILL_HINT,
+    ".claude/agents/android-architect.md":
+        "Markdown instructions that start with frontmatter holding 'name', "
+        "equal to the file name without .md, 'description' and read-only "
+        "'tools'",
+}
+REQUIRED_FILE_HINT_DEFAULT = "restore it from the repository history or write it again"
+
 # Field names from the frontmatter reference tables of the Claude Code skills
 # and subagents documentation, read in full on 2026-11-12. Claude Code ignores
 # unknown fields silently; rejecting them is a toolkit convention so that
@@ -249,24 +278,119 @@ CLAUDE = "claude"    # documented Claude Code requirement or behaviour
 TOOLKIT = "toolkit"  # convention of this repository
 
 
+# Rule ID -> title. The IDs are a public contract: never renumber or reuse
+# one. A retired ID stays reserved. docs/validator-rules.md lists every ID.
+RULES = {
+    # 001 to 009: run level
+    "AAT-STRUCT-001": "Internal validator error",
+    "AAT-STRUCT-002": "Git checkout cannot be audited",
+    "AAT-STRUCT-003": "File cannot be read",
+    "AAT-STRUCT-004": "Directory cannot be listed",
+    "AAT-STRUCT-005": "File not scanned for secrets",
+    # 010 to 019: required files, links and escapes
+    "AAT-STRUCT-010": "Required file is missing",
+    "AAT-STRUCT-011": "Symbolic link or submodule",
+    "AAT-STRUCT-012": "Not a regular file",
+    "AAT-STRUCT-013": "Markdown link leaves the repository",
+    "AAT-STRUCT-014": "Markdown link is absolute",
+    "AAT-STRUCT-015": "Manifest path escapes the repository",
+    "AAT-STRUCT-016": "Manifest path goes through a link",
+    # 020 to 039: frontmatter and skills
+    "AAT-STRUCT-020": "Frontmatter is not opened or not closed",
+    "AAT-STRUCT-021": "Frontmatter is malformed",
+    "AAT-STRUCT-022": "Duplicate frontmatter key",
+    "AAT-STRUCT-023": "Unsupported YAML in frontmatter",
+    "AAT-STRUCT-024": "Unknown frontmatter field",
+    "AAT-STRUCT-025": "Body is empty",
+    "AAT-STRUCT-028": "Skill directory has no SKILL.md",
+    "AAT-STRUCT-029": "SKILL.md outside a skill directory",
+    "AAT-STRUCT-030": "Skill name is missing",
+    "AAT-STRUCT-031": "Claude Code refuses the skill name",
+    "AAT-STRUCT-032": "Skill name format",
+    "AAT-STRUCT-033": "Skill name is too long",
+    "AAT-STRUCT-034": "Skill name differs from its directory",
+    "AAT-STRUCT-035": "Skill description is missing",
+    "AAT-STRUCT-036": "Skill description is too long",
+    "AAT-STRUCT-037": "Skill listing text is truncated",
+    "AAT-STRUCT-038": "SKILL.md is longer than recommended",
+    "AAT-STRUCT-039": "Supporting file is not linked",
+    # 040 to 049: agents
+    "AAT-STRUCT-040": "Agent name is missing",
+    "AAT-STRUCT-041": "Claude Code refuses the agent name",
+    "AAT-STRUCT-042": "Agent name format",
+    "AAT-STRUCT-043": "Agent name differs from its file name",
+    "AAT-STRUCT-044": "Agent description is missing",
+    "AAT-STRUCT-045": "Agent tools are missing or empty",
+    "AAT-STRUCT-046": "Agent tool is not read-only",
+    "AAT-STRUCT-047": "Agent field is ignored for plugin subagents",
+    "AAT-STRUCT-048": "Preloaded skill does not exist",
+    # 050 to 069: plugin manifest and marketplace
+    "AAT-STRUCT-050": "Manifest is not a valid JSON object",
+    "AAT-STRUCT-051": "Duplicate JSON object key",
+    "AAT-STRUCT-052": "JSON constant is not allowed",
+    "AAT-STRUCT-053": "Manifest or plugin entry name is missing",
+    "AAT-STRUCT-054": "Manifest field is missing or blank",
+    "AAT-STRUCT-055": "Author or owner is not an object with a name",
+    "AAT-STRUCT-056": "Manifest URL does not start with https://",
+    "AAT-STRUCT-057": "Manifest key is not shipped in this toolkit",
+    "AAT-STRUCT-058": "Manifest key is not allowed",
+    "AAT-STRUCT-059": "Unknown manifest key",
+    "AAT-STRUCT-060": "Manifest path is not the canonical value",
+    "AAT-STRUCT-061": "Manifest list has the wrong shape",
+    "AAT-STRUCT-062": "Agent entry is not a top-level agent file",
+    "AAT-STRUCT-063": "Marketplace does not list exactly one plugin",
+    "AAT-STRUCT-064": "Manifest path is malformed",
+    # 070 to 079: canonical names and duplicates
+    "AAT-STRUCT-070": "Manifest name format",
+    "AAT-STRUCT-071": "Duplicate agent name",
+    "AAT-STRUCT-072": "Duplicate agents entry in the manifest",
+    "AAT-STRUCT-073": "CLAUDE.md at the plugin root",
+    "AAT-STRUCT-074": "Duplicate top-level component directory",
+    # 080 to 089: references
+    "AAT-STRUCT-080": "Broken Markdown link",
+    "AAT-STRUCT-081": "Markdown link target cannot be checked",
+    "AAT-STRUCT-082": "Markdown link leaves the skill directory",
+    "AAT-STRUCT-083": "Manifest path target does not exist",
+    "AAT-STRUCT-084": "Agent file is not listed in the manifest",
+    "AAT-STRUCT-085": "Marketplace and plugin names differ",
+    "AAT-STRUCT-086": "Non-portable reference",
+    "AAT-STRUCT-087": "Example-app reference in a reusable asset",
+    # 090 to 099: package exclusions and boundary
+    "AAT-STRUCT-090": "Bundled Android project file",
+    "AAT-STRUCT-091": "Private path",
+    "AAT-STRUCT-092": "Unmerged index entry",
+    "AAT-STRUCT-093": "Staged copy cannot be read",
+    "AAT-STRUCT-094": "Likely secret",
+    "AAT-STRUCT-095": "Private or maintainer file in an asset",
+    "AAT-STRUCT-096": "Unexpected entry in the agents directory",
+    "AAT-STRUCT-097": "Distributed file is not publishable",
+    "AAT-STRUCT-098": "Invalid allowlist entry",
+    "AAT-STRUCT-099": "Stale allowlist entry",
+}
+
+
 class FrontmatterError(Exception):
     """source is CLAUDE for malformed frontmatter, TOOLKIT for YAML that may
-    be valid but is outside the subset this validator can read."""
+    be valid but is outside the subset this validator can read. kind is
+    "delimiter", "malformed", "duplicate" or "unsupported" and selects the
+    rule ID in load_frontmatter."""
 
-    def __init__(self, message, source=CLAUDE):
+    def __init__(self, message, source=CLAUDE, kind="malformed"):
         super().__init__(message)
         self.source = source
+        self.kind = kind
 
 
 def split_frontmatter(text):
     """Return (frontmatter_lines, body). The opening --- must be line 1."""
     lines = text.splitlines()
     if not lines or lines[0].rstrip() != "---":
-        raise FrontmatterError("first line must be '---' to open the frontmatter")
+        raise FrontmatterError("first line must be '---' to open the frontmatter",
+                               kind="delimiter")
     for i in range(1, len(lines)):
         if lines[i].rstrip() == "---":
             return lines[1:i], "\n".join(lines[i + 1:])
-    raise FrontmatterError("frontmatter is not closed with '---'")
+    raise FrontmatterError("frontmatter is not closed with '---'", kind="delimiter")
 
 
 def _unquote(value):
@@ -278,6 +402,10 @@ def _unquote(value):
 
 class _ManifestJsonError(Exception):
     """A plugin manifest JSON problem that is a toolkit convention."""
+
+
+class _ManifestConstantError(_ManifestJsonError):
+    """A NaN or Infinity constant in a plugin manifest."""
 
 
 def _field_label(key):
@@ -298,7 +426,7 @@ def _plain_scalar(raw, key):
     if raw[0] in "{&*!%@`|>":
         raise FrontmatterError(
             "%s: value starts with a character this validator does not support"
-            % label, TOOLKIT)
+            % label, TOOLKIT, kind="unsupported")
     raw = re.split(r"\s+#", raw, maxsplit=1)[0].rstrip()
     if ": " in raw or raw.endswith(":"):
         raise FrontmatterError(
@@ -330,7 +458,7 @@ def parse_simple_yaml(lines):
         key, raw = match.group(1), (match.group(2) or "").strip()
         label = _field_label(key)
         if key in data:
-            raise FrontmatterError("duplicate key %s" % label)
+            raise FrontmatterError("duplicate key %s" % label, kind="duplicate")
         i += 1
         if raw == "" or re.match(r"^[>|][+-]?$", raw):
             block = []
@@ -347,7 +475,7 @@ def parse_simple_yaml(lines):
             else:
                 raise FrontmatterError(
                     "%s: nested mappings are not supported by this validator" % label,
-                    TOOLKIT)
+                    TOOLKIT, kind="unsupported")
         elif raw.startswith("["):
             if not raw.endswith("]"):
                 raise FrontmatterError("%s: unterminated inline list" % label)
@@ -438,7 +566,7 @@ def is_link_or_junction(path):
         return bool(isjunction(path))
     try:
         attributes = os.lstat(path).st_file_attributes
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ValueError):
         return False
     return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
 
@@ -451,10 +579,11 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     with lstat, so nothing is opened or followed). Names in exclude are
     skipped. Directories whose path relative to base is in prune (recorded
     submodules) are not descended. When problems is a list, a
-    (relative path, message) pair is appended for every directory that cannot
-    be listed and every entry that is neither a regular file nor a
-    directory; messages never hold an absolute path. Names in top_exclude are
-    skipped only directly under base."""
+    (relative path, message, kind) triple is appended for every directory that
+    cannot be listed (kind "unlistable") and every entry that is neither a
+    regular file nor a directory (kind "irregular"); messages never hold an
+    absolute path. Names in top_exclude are skipped only directly under
+    base."""
     base = str(base)
     files, links = [], []
 
@@ -469,27 +598,41 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                 reason += ": " + exc.strerror
             problems.append((relative_to_base(exc.filename or base),
                              "directory cannot be listed (%s); the audit is "
-                             "incomplete" % reason))
+                             "incomplete" % reason, "unlistable"))
 
-    for current, dirnames, filenames in os.walk(base, onerror=on_error,
-                                                followlinks=False):
+    def classify(entry):
+        """(is a link, is a directory). os.walk would stat a link's target
+        here; these calls never do."""
+        try:
+            link = entry.is_symlink() or is_link_or_junction(entry.path)
+            return link, not link and entry.is_dir(follow_symlinks=False)
+        except OSError:
+            return False, False  # reported below as irregular
+
+    pending = [base]
+    while pending:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as listing:
+                entries = list(listing)
+        except OSError as exc:
+            on_error(exc)
+            continue
         relative = os.path.relpath(current, base)
         prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
         kept = []
-        for name in dirnames:
-            if is_link_or_junction(os.path.join(current, name)):
+        for entry in entries:
+            name = entry.name
+            link, directory = classify(entry)
+            if link:
                 links.append(prefix + name)
-            elif (name not in exclude and prefix + name not in prune
-                  and not (prefix == "" and name in top_exclude)):
-                kept.append(name)
-        dirnames[:] = sorted(kept)
-        for name in filenames:
-            if is_link_or_junction(os.path.join(current, name)):
-                links.append(prefix + name)
+            elif directory:
+                if (name not in exclude and prefix + name not in prune
+                        and not (prefix == "" and name in top_exclude)):
+                    kept.append(name)
             elif name not in exclude:
                 try:
-                    regular = stat.S_ISREG(
-                        os.lstat(os.path.join(current, name)).st_mode)
+                    regular = stat.S_ISREG(os.lstat(entry.path).st_mode)
                 except OSError:
                     regular = False
                 if regular:
@@ -497,7 +640,10 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                 elif problems is not None:
                     problems.append((prefix + name,
                                      "not a regular file (pipe, socket, device "
-                                     "or unreadable entry); it is not read"))
+                                     "or unreadable entry); it is not read",
+                                     "irregular"))
+        pending += [os.path.join(current, name)
+                    for name in sorted(kept, reverse=True)]
     return sorted(files), sorted(links)
 
 
@@ -751,18 +897,18 @@ def distributable_files(root, prune=()):
     root = Path(root).resolve()
     found = []
     template = root / DISTRIBUTED_TEMPLATE
-    if template.is_file() and not _any_link(root, template):
+    if not _any_link(root, template) and template.is_file():
         found.append(DISTRIBUTED_TEMPLATE)
     bases = []
     skills = root / ".claude" / "skills"
-    if skills.is_dir() and not _any_link(root, skills):
+    if not _any_link(root, skills) and skills.is_dir():
         try:
             bases += sorted(p for p in skills.iterdir()
-                            if p.is_dir() and not is_link_or_junction(p))
+                            if not is_link_or_junction(p) and p.is_dir())
         except OSError:
             pass  # check_skills reports the unlistable directory
     agents = root / ".claude" / "agents"
-    if agents.is_dir() and not _any_link(root, agents):
+    if not _any_link(root, agents) and agents.is_dir():
         bases.append(agents)
     for base in bases:
         start = base.relative_to(root).as_posix() + "/"
@@ -916,37 +1062,74 @@ def fingerprint(text):
     return hashlib.sha256(data).hexdigest()[:FINGERPRINT_LENGTH]
 
 
+class RootError(Exception):
+    """The root cannot be inspected. The message names only the exception
+    class, because str(exc) can hold an absolute path."""
+
+    def __init__(self, exc):
+        super().__init__("root cannot be accessed (%s)" % exc.__class__.__name__)
+
+
+# RuntimeError: Path.resolve() on a link loop before Python 3.13.
+ROOT_ACCESS_ERRORS = (OSError, ValueError, RuntimeError)
+
+
 class Validator:
     def __init__(self, root, allowlist=None):
-        self.root = Path(root).resolve()
+        try:
+            self.root = Path(root).resolve()
+        except ROOT_ACCESS_ERRORS as exc:
+            raise RootError(exc) from None
         self.errors = []
         self.warnings = []
+        self.diagnostics = []
+        self.failed_checks = set()
         self.file_set = None
         self.allowlist = BOUNDARY_ALLOWLIST if allowlist is None else allowlist
         self.allowlist_used = set()
         self.links = []
 
     def rel(self, path):
-        """Lexical POSIX path relative to the root; never resolves links."""
+        """Lexical POSIX path relative to the root; never resolves links. A
+        path outside the root gives ".", so output never names one."""
         try:
             relative = os.path.relpath(os.path.normpath(str(path)), str(self.root))
         except ValueError:
-            return str(path)
-        return relative.replace(os.sep, "/")
+            return "."
+        relative = relative.replace(os.sep, "/")
+        return "." if relative.split("/")[0] == ".." else relative
 
     def linked(self, path):
-        """True when path is, or lies beneath, a reported link."""
+        """True when path is, or lies beneath, a link. Call this before any
+        stat, read or open of a path under the root."""
         relative = self.rel(path)
-        return any(relative == link or relative.startswith(link + "/")
-                   for link in self.links)
+        if any(relative == link or relative.startswith(link + "/")
+               for link in self.links):
+            return True
+        # self.links can be incomplete (check_links failed, or a directory can
+        # be entered but not listed), so every component is tested as well.
+        return _inside(Path(path), self.root) and _any_link(self.root, path)
 
-    def error(self, path, message, source=TOOLKIT):
-        self.errors.append("[%s] %s: %s" % (source, self.rel(path), message))
+    def _record(self, severity, path, message, source, rule):
+        """Add a diagnostic and return its "[source] path: message" string."""
+        relative = self.rel(path)
+        self.diagnostics.append({"ruleId": rule, "severity": severity,
+                                 "source": source, "path": relative,
+                                 "message": message})
+        return "[%s] %s: %s" % (source, relative, message)
 
-    def warn(self, path, message, source=TOOLKIT):
-        self.warnings.append("[%s] %s: %s" % (source, self.rel(path), message))
+    def error(self, path, message, source=TOOLKIT, *, rule):
+        self.errors.append(self._record("error", path, message, source, rule))
+
+    def warn(self, path, message, source=TOOLKIT, *, rule):
+        self.warnings.append(self._record("warning", path, message, source, rule))
 
     def read(self, path):
+        if self.linked(path):
+            # Callers skip links; this is the last guard before the open.
+            self.error(path, "not read because the path goes through a link",
+                       rule="AAT-STRUCT-003")
+            return None
         try:
             return path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -954,7 +1137,8 @@ class Validator:
             reason = exc.__class__.__name__
             if isinstance(exc, OSError) and exc.strerror:
                 reason += ": " + exc.strerror
-            self.error(path, "cannot read as UTF-8 text (%s)" % reason)
+            self.error(path, "cannot read as UTF-8 text (%s)" % reason,
+                       rule="AAT-STRUCT-003")
             return None
 
     def walk(self):
@@ -983,18 +1167,28 @@ class Validator:
         problems = []
         found.update(_lexical_walk(self.root, (), set(self.file_set.links),
                                    problems, top_exclude={".git"})[1])
-        for relative, message in sorted(set(problems)):
-            self.error(self.root / relative, message)
+        for relative, message, kind in sorted(set(problems)):
+            if kind == "unlistable":
+                self.error(self.root / relative, message, rule="AAT-STRUCT-004")
+            else:
+                self.error(self.root / relative, message, rule="AAT-STRUCT-012")
         self.links = sorted(found)
         for relative in self.links:
             self.error(self.root / relative,
                        "symbolic link or submodule (link: not followed; use a "
-                       "regular file or directory)")
+                       "regular file or directory)", rule="AAT-STRUCT-011")
 
     def check_required_files(self):
         for name in REQUIRED_FILES:
-            if not (self.root / name).is_file():
-                self.error(self.root / name, "required file is missing")
+            path = self.root / name
+            hint = REQUIRED_FILE_HINTS.get(name, REQUIRED_FILE_HINT_DEFAULT)
+            if self.linked(path):  # is_file() would follow it
+                self.error(path, "required file is missing; a link does not "
+                           "count as the required file, so create a regular "
+                           "file at this path (%s)" % hint, rule="AAT-STRUCT-010")
+            elif not path.is_file():
+                self.error(path, "required file is missing; create it at this "
+                           "path (%s)" % hint, rule="AAT-STRUCT-010")
 
     def load_frontmatter(self, path, allowed_fields):
         text = self.read(path)
@@ -1004,32 +1198,44 @@ class Validator:
             fm_lines, body = split_frontmatter(text)
             data = parse_simple_yaml(fm_lines)
         except FrontmatterError as exc:
-            self.error(path, "frontmatter: %s" % exc, exc.source)
+            message = "frontmatter: %s" % exc
+            if exc.kind == "delimiter":
+                self.error(path, message, exc.source, rule="AAT-STRUCT-020")
+            elif exc.kind == "duplicate":
+                self.error(path, message, exc.source, rule="AAT-STRUCT-022")
+            elif exc.kind == "unsupported":
+                self.error(path, message, exc.source, rule="AAT-STRUCT-023")
+            else:
+                self.error(path, message, exc.source, rule="AAT-STRUCT-021")
             return None
         for key in sorted(set(data) - allowed_fields):
-            self.error(path, "frontmatter: unknown field %s" % _field_label(key))
+            self.error(path, "frontmatter: unknown field %s" % _field_label(key),
+                       rule="AAT-STRUCT-024")
         if not body.strip():
-            self.error(path, "body is empty; instructions are required")
+            self.error(path, "body is empty; instructions are required",
+                       rule="AAT-STRUCT-025")
         return data, text
 
     def check_skills(self):
         skills_dir = self.root / ".claude" / "skills"
         names = set()
-        if not skills_dir.is_dir() or self.linked(skills_dir):
+        if self.linked(skills_dir) or not skills_dir.is_dir():
             return names
         try:
             skill_dirs = sorted(p for p in skills_dir.iterdir()
-                                if p.is_dir() and not self.linked(p))
+                                if not self.linked(p) and p.is_dir())
         except OSError:
             self.error(skills_dir, "directory cannot be listed; the audit is "
-                       "incomplete")
+                       "incomplete", rule="AAT-STRUCT-004")
             return names
         for skill_dir in skill_dirs:
             skill_file = skill_dir / "SKILL.md"
             if self.linked(skill_file):
                 continue
             if not skill_file.is_file():
-                self.error(skill_dir, "skill directory has no SKILL.md")
+                self.error(skill_dir, "skill directory has no SKILL.md; create "
+                           "SKILL.md in it (%s) or remove the directory"
+                           % _SKILL_HINT, rule="AAT-STRUCT-028")
                 continue
             names.add(skill_dir.name)
             loaded = self.load_frontmatter(skill_file, SKILL_FIELDS)
@@ -1038,45 +1244,50 @@ class Validator:
             data, text = loaded
             name = data.get("name")
             if not name or not isinstance(name, str):
-                self.error(skill_file, "frontmatter: 'name' is required by this toolkit")
+                self.error(skill_file, "frontmatter: 'name' is required by this toolkit",
+                           rule="AAT-STRUCT-030")
             else:
                 problem = claude_skill_name_problem(name)
                 if problem:
                     self.error(skill_file,
                                "frontmatter: Claude Code refuses a skill name "
-                               "with a %s" % problem, CLAUDE)
+                               "with a %s" % problem, CLAUDE, rule="AAT-STRUCT-031")
                 if not NAME_RE.match(name):
                     self.error(skill_file,
                                "frontmatter: 'name' must be lowercase letters, "
-                               "digits and single hyphens")
+                               "digits and single hyphens", rule="AAT-STRUCT-032")
                 if len(name) > SKILL_NAME_MAX:
                     self.error(skill_file,
                                "frontmatter: 'name' is %d characters; the Agent "
                                "Skills specification allows at most %d"
-                               % (len(name), SKILL_NAME_MAX))
+                               % (len(name), SKILL_NAME_MAX), rule="AAT-STRUCT-033")
                 if name != skill_dir.name:
                     self.error(skill_file,
                                "frontmatter: 'name' does not match directory '%s'"
-                               % skill_dir.name)
+                               % skill_dir.name, rule="AAT-STRUCT-034")
             description = data.get("description")
             if not description or not isinstance(description, str):
-                self.error(skill_file, "frontmatter: 'description' is required by this toolkit")
+                self.error(skill_file, "frontmatter: 'description' is required by this toolkit",
+                           rule="AAT-STRUCT-035")
             else:
                 if len(description) > SKILL_DESCRIPTION_MAX:
                     self.error(skill_file,
                                "frontmatter: 'description' is %d characters; the "
                                "Agent Skills specification allows at most %d"
-                               % (len(description), SKILL_DESCRIPTION_MAX))
+                               % (len(description), SKILL_DESCRIPTION_MAX),
+                               rule="AAT-STRUCT-036")
                 listing = len(description) + len(str(data.get("when_to_use", "")))
                 if listing > SKILL_LISTING_LIMIT:
                     self.error(skill_file,
                                "frontmatter: description plus when_to_use is %d "
                                "characters; the skill listing truncates at %d"
-                               % (listing, SKILL_LISTING_LIMIT), CLAUDE)
+                               % (listing, SKILL_LISTING_LIMIT), CLAUDE,
+                               rule="AAT-STRUCT-037")
             line_count = len(text.splitlines())
             if line_count > SKILL_MAX_LINES:
                 self.warn(skill_file, "%d lines; documentation recommends under %d"
-                          % (line_count, SKILL_MAX_LINES), CLAUDE)
+                          % (line_count, SKILL_MAX_LINES), CLAUDE,
+                          rule="AAT-STRUCT-038")
             self.check_skill_resources_linked(skill_dir, skill_file, text)
         return names
 
@@ -1090,11 +1301,14 @@ class Validator:
         for relative in self.lexical_walk(skill_dir)[0]:
             path = skill_dir / relative
             if path != skill_file and os.path.normpath(str(path)) not in linked:
-                self.error(path, "supporting file is not linked from SKILL.md")
+                self.error(path, "supporting file is not linked from SKILL.md",
+                           rule="AAT-STRUCT-039")
 
     def check_agents(self, skill_names):
+        """skill_names is None when check_skills failed; preloaded skills
+        then cannot be judged and are not reported as missing."""
         agents_dir = self.root / ".claude" / "agents"
-        if not agents_dir.is_dir() or self.linked(agents_dir):
+        if self.linked(agents_dir) or not agents_dir.is_dir():
             return
         seen = {}
         for relative in self.lexical_walk(agents_dir)[0]:
@@ -1107,35 +1321,38 @@ class Validator:
             data, _ = loaded
             name = data.get("name")
             if not name or not isinstance(name, str):
-                self.error(agent_file, "frontmatter: 'name' is required", CLAUDE)
+                self.error(agent_file, "frontmatter: 'name' is required", CLAUDE,
+                           rule="AAT-STRUCT-040")
             else:
                 if len(name) > AGENT_NAME_LIMIT or name.startswith("-") or ":" in name:
                     self.error(agent_file,
                                "frontmatter: name must be at most %d characters, "
                                "not start with '-' and not contain ':'" % AGENT_NAME_LIMIT,
-                               CLAUDE)
+                               CLAUDE, rule="AAT-STRUCT-041")
                 if not NAME_RE.match(name):
                     self.error(agent_file,
                                "frontmatter: 'name' must be lowercase letters, "
-                               "digits and single hyphens")
+                               "digits and single hyphens", rule="AAT-STRUCT-042")
                 if name != agent_file.stem:
                     self.error(agent_file,
                                "frontmatter: 'name' does not match file name '%s'"
-                               % agent_file.stem)
+                               % agent_file.stem, rule="AAT-STRUCT-043")
                 if name in seen:
                     self.error(agent_file, "frontmatter: 'name' is also used by %s"
-                               % self.rel(seen[name]))
+                               % self.rel(seen[name]), rule="AAT-STRUCT-071")
                 seen.setdefault(name, agent_file)
             description = data.get("description")
             if not description or not isinstance(description, str):
-                self.error(agent_file, "frontmatter: 'description' is required", CLAUDE)
+                self.error(agent_file, "frontmatter: 'description' is required", CLAUDE,
+                           rule="AAT-STRUCT-044")
             if "tools" in data and not _as_list(data["tools"]):
-                self.error(agent_file, "frontmatter: 'tools' is present but empty")
+                self.error(agent_file, "frontmatter: 'tools' is present but empty",
+                           rule="AAT-STRUCT-045")
             if "tools" not in data:
                 self.error(agent_file,
                            "frontmatter: 'tools' is required by this toolkit; "
                            "without it the agent inherits every tool available "
-                           "to subagents")
+                           "to subagents", rule="AAT-STRUCT-045")
             else:
                 allowed = set(AGENT_READ_ONLY_TOOLS)
                 if isinstance(name, str):
@@ -1148,38 +1365,44 @@ class Validator:
                                    "frontmatter: tools entry (fingerprint %s) is "
                                    "not read-only (Read, Glob, Grep); an extra "
                                    "tool needs a written reason in "
-                                   "AGENT_TOOL_EXCEPTIONS" % fingerprint(tool))
+                                   "AGENT_TOOL_EXCEPTIONS" % fingerprint(tool),
+                                   rule="AAT-STRUCT-046")
             for key in sorted(AGENT_PLUGIN_IGNORED_FIELDS):
                 if key in data:
                     self.error(agent_file,
                                "frontmatter: '%s' is ignored by Claude Code for "
                                "plugin subagents; this toolkit ships its agents "
-                               "through the plugin" % key)
+                               "through the plugin" % key, rule="AAT-STRUCT-047")
             for skill in _as_list(data.get("skills", [])):
-                if skill not in skill_names:
+                if skill_names is not None and skill not in skill_names:
                     self.error(agent_file,
                                "frontmatter: preloaded skill (fingerprint %s) does "
-                               "not exist under .claude/skills/" % fingerprint(skill))
+                               "not exist under .claude/skills/" % fingerprint(skill),
+                               rule="AAT-STRUCT-048")
 
     def _manifest_path(self, manifest, key, value):
         """Resolve a manifest path value; report and return None when it is
         not a './' string, has '..', leaves the root or crosses a link."""
         if not isinstance(value, str) or not value.startswith("./"):
             self.error(manifest, "'%s' path must be a string starting with './'"
-                       % key, CLAUDE)
+                       % key, CLAUDE, rule="AAT-STRUCT-064")
             return None
         if ".." in value.replace("\\", "/").split("/"):
-            self.error(manifest, "'%s' path must not contain '..'" % key)
+            self.error(manifest, "'%s' path must not contain '..'" % key,
+                       rule="AAT-STRUCT-015")
             return None
         if "\x00" in value:
-            self.error(manifest, "'%s' path contains a null character" % key)
+            self.error(manifest, "'%s' path contains a null character" % key,
+                       rule="AAT-STRUCT-064")
             return None
         path = Path(os.path.normpath(str(self.root / value)))
         if not _inside(path, self.root) or path == self.root:
-            self.error(manifest, "'%s' path leaves the repository" % key)
+            self.error(manifest, "'%s' path leaves the repository" % key,
+                       rule="AAT-STRUCT-015")
             return None
-        if self.linked(path) or _any_link(self.root, path):
-            self.error(manifest, "'%s' path goes through a link" % key)
+        if self.linked(path):
+            self.error(manifest, "'%s' path goes through a link" % key,
+                       rule="AAT-STRUCT-016")
             return None
         return path
 
@@ -1188,7 +1411,7 @@ class Validator:
         duplicate key or constant (toolkit), invalid JSON or a non-object
         (claude). A missing or linked file returns None silently;
         check_required_files reports it."""
-        if not manifest.is_file() or self.linked(manifest):
+        if self.linked(manifest) or not manifest.is_file():
             return None
         text = self.read(manifest)
         if text is None:
@@ -1204,20 +1427,24 @@ class Validator:
             return dict(pairs)
 
         def reject_constant(constant):
-            raise _ManifestJsonError(
+            raise _ManifestConstantError(
                 "JSON constant %s is not allowed" % constant)
 
         try:
             data = json.loads(text, object_pairs_hook=reject_duplicates,
                               parse_constant=reject_constant)
+        except _ManifestConstantError as problem:
+            self.error(manifest, str(problem), rule="AAT-STRUCT-052")
+            return None
         except _ManifestJsonError as problem:
-            self.error(manifest, str(problem))
+            self.error(manifest, str(problem), rule="AAT-STRUCT-051")
             return None
         except ValueError:
-            self.error(manifest, "not valid JSON", CLAUDE)
+            self.error(manifest, "not valid JSON", CLAUDE, rule="AAT-STRUCT-050")
             return None
         if not isinstance(data, dict):
-            self.error(manifest, "must be a JSON object", CLAUDE)
+            self.error(manifest, "must be a JSON object", CLAUDE,
+                       rule="AAT-STRUCT-050")
             return None
         return data
 
@@ -1228,77 +1455,85 @@ class Validator:
             return
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
-            self.error(manifest, "'name' is required", CLAUDE)
+            self.error(manifest, "'name' is required", CLAUDE, rule="AAT-STRUCT-053")
         elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
-                       "single hyphens")
+                       "single hyphens", rule="AAT-STRUCT-070")
         # Toolkit convention: a prefix check for 'https://' only. The value
         # is not parsed as a URL.
         for key in ("homepage", "repository"):
             if key in data and (not isinstance(data[key], str)
                                 or not data[key].startswith("https://")):
                 self.error(manifest, "'%s' must be a string starting with "
-                           "'https://'" % key)
+                           "'https://'" % key, rule="AAT-STRUCT-056")
         for key in ("version", "description", "license"):
             value = data.get(key)
             if not isinstance(value, str) or not value.strip():
-                self.error(manifest, "'%s' is required by this toolkit" % key)
+                self.error(manifest, "'%s' is required by this toolkit" % key,
+                           rule="AAT-STRUCT-054")
         author = data.get("author")
         if (not isinstance(author, dict) or not isinstance(author.get("name"), str)
                 or not author["name"].strip()):
             self.error(manifest, "'author' must be an object with a nonblank "
-                       "'name'")
+                       "'name'", rule="AAT-STRUCT-055")
         for key in sorted(data):
             if key in MANIFEST_UNSHIPPED:
-                self.error(manifest, "'%s' is not shipped in this toolkit" % key)
+                self.error(manifest, "'%s' is not shipped in this toolkit" % key,
+                           rule="AAT-STRUCT-057")
             elif key in MANIFEST_FORBIDDEN:
                 self.error(manifest, "'%s' is not allowed (see "
-                           "docs/compatibility.md)" % key)
+                           "docs/compatibility.md)" % key, rule="AAT-STRUCT-058")
             elif key not in MANIFEST_KEYS:
-                self.error(manifest, "unknown key %s" % _field_label(key))
+                self.error(manifest, "unknown key %s" % _field_label(key),
+                           rule="AAT-STRUCT-059")
 
         if "skills" not in data:
             self.error(manifest, "'skills' is required by this toolkit and "
-                       "must be '%s'" % MANIFEST_SKILLS_PATH)
+                       "must be '%s'" % MANIFEST_SKILLS_PATH, rule="AAT-STRUCT-054")
         else:
             path = self._manifest_path(manifest, "skills", data["skills"])
             if path is not None:
                 if data["skills"] != MANIFEST_SKILLS_PATH:
                     self.error(manifest, "'skills' must be '%s'"
-                               % MANIFEST_SKILLS_PATH)
+                               % MANIFEST_SKILLS_PATH, rule="AAT-STRUCT-060")
                 if not path.is_dir():
-                    self.error(manifest, "'skills' path is not a directory")
+                    self.error(manifest, "'skills' path is not a directory",
+                               rule="AAT-STRUCT-083")
         listed = set()
         if "agents" not in data:
-            self.error(manifest, "'agents' is required by this toolkit")
+            self.error(manifest, "'agents' is required by this toolkit",
+                       rule="AAT-STRUCT-054")
         else:
             entries = data["agents"]
             if not isinstance(entries, list):
                 self.error(manifest, "'agents' must be a list of './' paths "
-                           "(toolkit convention)")
+                           "(toolkit convention)", rule="AAT-STRUCT-061")
                 entries = []
             for entry in entries:
                 path = self._manifest_path(manifest, "agents", entry)
                 if path is None:
                     continue
                 if entry in listed:
-                    self.error(manifest, "duplicate 'agents' entry")
+                    self.error(manifest, "duplicate 'agents' entry",
+                               rule="AAT-STRUCT-072")
                 listed.add(entry)
                 relative = entry[len(MANIFEST_AGENTS_PREFIX):]
                 if (not entry.startswith(MANIFEST_AGENTS_PREFIX) or "/" in relative
                         or not relative.endswith(".md")):
                     self.error(manifest, "'agents' entries must be .md files "
-                               "directly under %s" % MANIFEST_AGENTS_PREFIX)
+                               "directly under %s" % MANIFEST_AGENTS_PREFIX,
+                               rule="AAT-STRUCT-062")
                 if not path.is_file():
-                    self.error(manifest, "'agents' entry does not exist")
+                    self.error(manifest, "'agents' entry does not exist",
+                               rule="AAT-STRUCT-083")
         agents_dir = self.root / ".claude" / "agents"
-        if agents_dir.is_dir() and not self.linked(agents_dir):
+        if not self.linked(agents_dir) and agents_dir.is_dir():
             for relative in self.lexical_walk(agents_dir)[0]:
                 if "/" not in relative and relative.endswith(".md"):
                     if MANIFEST_AGENTS_PREFIX + relative not in listed:
                         self.error(agents_dir / relative,
                                    "agent file is not listed in the plugin "
-                                   "manifest 'agents'")
+                                   "manifest 'agents'", rule="AAT-STRUCT-084")
 
     def check_marketplace(self):
         manifest = self.root / ".claude-plugin" / "marketplace.json"
@@ -1312,96 +1547,102 @@ class Validator:
         def unknown_keys(obj, allowed):
             for key in sorted(obj):
                 if key not in allowed:
-                    self.error(manifest, "unknown key %s" % _field_label(key))
+                    self.error(manifest, "unknown key %s" % _field_label(key),
+                               rule="AAT-STRUCT-059")
 
         unknown_keys(data, {"name", "description", "owner", "plugins"})
         name = data.get("name")
         if not nonblank(name):
-            self.error(manifest, "'name' is required", CLAUDE)
+            self.error(manifest, "'name' is required", CLAUDE, rule="AAT-STRUCT-053")
         elif not NAME_RE.fullmatch(name):
             self.error(manifest, "'name' must be lowercase letters, digits and "
-                       "single hyphens")
+                       "single hyphens", rule="AAT-STRUCT-070")
         if "description" in data and not nonblank(data["description"]):
-            self.error(manifest, "'description' must be a nonblank string")
+            self.error(manifest, "'description' must be a nonblank string",
+                       rule="AAT-STRUCT-054")
         owner = data.get("owner")
         if not isinstance(owner, dict) or not nonblank(owner.get("name")):
             self.error(manifest, "'owner' must be an object with a nonblank "
-                       "'name'", CLAUDE)
+                       "'name'", CLAUDE, rule="AAT-STRUCT-055")
         if isinstance(owner, dict):
             unknown_keys(owner, {"name"})
         plugins = data.get("plugins")
         if not isinstance(plugins, list):
-            self.error(manifest, "'plugins' must be a list", CLAUDE)
+            self.error(manifest, "'plugins' must be a list", CLAUDE,
+                       rule="AAT-STRUCT-061")
             return
         if len(plugins) != 1:
             self.error(manifest, "'plugins' must list exactly one plugin "
-                       "(toolkit convention)")
+                       "(toolkit convention)", rule="AAT-STRUCT-063")
 
         plugin_name = None
         plugin_json = self.root / ".claude-plugin" / "plugin.json"
         try:
-            if plugin_json.is_file() and not self.linked(plugin_json):
+            if not self.linked(plugin_json) and plugin_json.is_file():
                 loaded = json.loads(self.read(plugin_json) or "")
                 if isinstance(loaded, dict):
                     plugin_name = loaded.get("name")
-        except ValueError:
+        except (ValueError, RecursionError):
             pass  # check_plugin_manifest reports it
 
         for entry in plugins:
             if not isinstance(entry, dict):
                 self.error(manifest, "each 'plugins' entry must be an object",
-                           CLAUDE)
+                           CLAUDE, rule="AAT-STRUCT-061")
                 continue
             unknown_keys(entry, {"name", "source", "description"})
             entry_name = entry.get("name")
             if not nonblank(entry_name):
-                self.error(manifest, "plugin entry 'name' is required", CLAUDE)
+                self.error(manifest, "plugin entry 'name' is required", CLAUDE,
+                           rule="AAT-STRUCT-053")
             elif plugin_name is not None and entry_name != plugin_name:
                 self.error(manifest, "plugin entry 'name' must equal the "
-                           "plugin.json 'name'")
+                           "plugin.json 'name'", rule="AAT-STRUCT-085")
             if "description" not in entry:
                 self.error(manifest, "plugin entry 'description' is required "
-                           "by this toolkit")
+                           "by this toolkit", rule="AAT-STRUCT-054")
             elif not nonblank(entry["description"]):
                 self.error(manifest, "plugin entry 'description' must be a "
-                           "nonblank string")
+                           "nonblank string", rule="AAT-STRUCT-054")
             if "source" not in entry:
                 self.error(manifest, "plugin entry 'source' is required",
-                           CLAUDE)
+                           CLAUDE, rule="AAT-STRUCT-054")
                 continue
             source = entry["source"]
             if not isinstance(source, str):
                 self.error(manifest, "plugin entry 'source' must be './' (the "
-                           "repository-root plugin)")
+                           "repository-root plugin)", rule="AAT-STRUCT-060")
                 continue
             usable = True
             if not source.startswith("./"):
                 self.error(manifest, "plugin entry 'source' must start with "
-                           "'./'", CLAUDE)
+                           "'./'", CLAUDE, rule="AAT-STRUCT-064")
                 usable = False
             if ".." in source.replace("\\", "/").split("/"):
                 self.error(manifest, "plugin entry 'source' must not contain "
-                           "'..'", CLAUDE)
+                           "'..'", CLAUDE, rule="AAT-STRUCT-015")
                 usable = False
             if "\x00" in source:
                 self.error(manifest, "plugin entry 'source' contains a null "
-                           "character")
+                           "character", rule="AAT-STRUCT-064")
                 usable = False
             if source != "./":
                 self.error(manifest, "plugin entry 'source' must be './' (the "
-                           "repository-root plugin)")
+                           "repository-root plugin)", rule="AAT-STRUCT-060")
             if not usable:
                 continue
             path = Path(os.path.normpath(str(self.root / source)))
+            source_json = path / ".claude-plugin" / "plugin.json"
             if not _inside(path, self.root):
                 self.error(manifest, "plugin entry 'source' leaves the "
-                           "repository")
-            elif self.linked(path) or _any_link(self.root, path):
+                           "repository", rule="AAT-STRUCT-015")
+            elif self.linked(path):
                 self.error(manifest, "plugin entry 'source' goes through a "
-                           "link")
-            elif not (path / ".claude-plugin" / "plugin.json").is_file():
+                           "link", rule="AAT-STRUCT-016")
+            elif self.linked(source_json) or not source_json.is_file():
+                # A link does not count, and is_file() would follow it.
                 self.error(manifest, "plugin entry 'source' does not contain "
-                           ".claude-plugin/plugin.json")
+                           ".claude-plugin/plugin.json", rule="AAT-STRUCT-083")
 
     def check_duplicate_components(self):
         """One canonical copy of each component. Duplicate agent names are
@@ -1409,20 +1650,23 @@ class Validator:
         (check_skills), so no separate skill-name check is needed. A
         CLAUDE.md at the plugin root is also an error (toolkit rule)."""
         root_claude = self.root / "CLAUDE.md"
-        if self.rel(root_claude) in self.links or root_claude.exists():
+        if self.linked(root_claude) or root_claude.exists():
             self.error(root_claude, "CLAUDE.md at the plugin root is not "
                        "loaded and claude plugin validate warns; keep "
-                       "maintainer instructions in .claude/CLAUDE.md")
+                       "maintainer instructions in .claude/CLAUDE.md",
+                       rule="AAT-STRUCT-073")
         for name in ("skills", "agents"):
             path = self.root / name
-            if self.rel(path) in self.links or path.is_dir():
+            if self.linked(path) or path.is_dir():
                 self.error(path, "top-level directory duplicates "
-                           ".claude/%s/; keep one canonical copy" % name)
+                           ".claude/%s/; keep one canonical copy" % name,
+                           rule="AAT-STRUCT-074")
         for path in self.walk():
             if path.name == "SKILL.md":
                 parts = self.rel(path).split("/")
                 if not (len(parts) == 4 and parts[:2] == [".claude", "skills"]):
-                    self.error(path, "SKILL.md outside .claude/skills/<name>/")
+                    self.error(path, "SKILL.md outside .claude/skills/<name>/",
+                               rule="AAT-STRUCT-029")
 
     def iter_links(self, text):
         for number, line in enumerate(strip_code(text), start=1):
@@ -1439,13 +1683,16 @@ class Validator:
             if text is None:
                 continue
 
-            patterns = list(PORTABILITY_PATTERNS)
-            if _inside(path, claude_dir):
-                patterns += REUSABLE_PATTERNS
+            reusable = REUSABLE_PATTERNS if _inside(path, claude_dir) else []
             for number, line in enumerate(text.splitlines(), start=1):
-                for pattern, message in patterns:
+                for pattern, message in PORTABILITY_PATTERNS:
                     if pattern.search(line):
-                        self.error(path, "line %d: %s" % (number, message))
+                        self.error(path, "line %d: %s" % (number, message),
+                                   rule="AAT-STRUCT-086")
+                for pattern, message in reusable:
+                    if pattern.search(line):
+                        self.error(path, "line %d: %s" % (number, message),
+                                   rule="AAT-STRUCT-087")
 
             boundary = None
             if _inside(path, skills_dir):
@@ -1457,7 +1704,8 @@ class Validator:
                 # The target is never printed; it may name something private.
                 where = "(link target fingerprint %s)" % fingerprint(target)
                 if DRIVE_RE.match(target) or target.startswith(("/", "\\")):
-                    self.error(path, "line %d: absolute link %s" % (number, where))
+                    self.error(path, "line %d: absolute link %s" % (number, where),
+                               rule="AAT-STRUCT-014")
                     continue
                 if target.startswith("#") or SCHEME_RE.match(target):
                     continue
@@ -1469,59 +1717,65 @@ class Validator:
                 destination = Path(os.path.normpath(str(path.parent / file_part)))
                 if not _inside(destination, self.root):
                     self.error(path, "line %d: link leaves the repository %s"
-                               % (number, where))
+                               % (number, where), rule="AAT-STRUCT-013")
                 elif boundary is not None and not _inside(destination, boundary):
                     self.error(path,
                                "line %d: link leaves the skill directory, so it "
                                "would break when the skill is copied %s"
-                               % (number, where))
-                elif self.linked(destination) or _any_link(self.root, destination):
-                    # Already reported as a link; exists() would follow it.
+                               % (number, where), rule="AAT-STRUCT-082")
+                elif self.linked(destination):
+                    # exists() would follow it.
                     continue
                 else:
                     try:
                         present = destination.exists()
-                    except OSError as exc:
+                    except (OSError, ValueError) as exc:
                         reason = exc.__class__.__name__
-                        if exc.strerror:
+                        if isinstance(exc, OSError) and exc.strerror:
                             reason += ": " + exc.strerror
                         self.error(path, "line %d: link target cannot be checked "
-                                   "(%s) %s" % (number, reason, where))
+                                   "(%s) %s" % (number, reason, where),
+                                   rule="AAT-STRUCT-081")
                         continue
                     if not present:
-                        self.error(path, "line %d: broken link %s" % (number, where))
+                        self.error(path, "line %d: broken link %s" % (number, where),
+                                   rule="AAT-STRUCT-080")
 
     def check_no_android_project(self):
         for path in self.walk():
-            if path.is_file() and path.name in ANDROID_PROJECT_FILES:
+            # walk() yields regular files only, so nothing is stat'ed here.
+            if path.name in ANDROID_PROJECT_FILES:
                 self.error(path,
                            "Android/Gradle project file found; the toolkit must "
-                           "not bundle an application")
+                           "not bundle an application", rule="AAT-STRUCT-090")
 
     # -- boundary audit ----------------------------------------------------
     # Every rule here is a toolkit convention; no Claude Code documentation
-    # states them. Each message carries a rule id in parentheses.
+    # states them. Each message carries a boundary rule name in parentheses.
 
-    def boundary_error(self, relative, rule, message, matched=None):
-        """Report a boundary finding unless the allowlist covers it."""
-        key = (relative, rule, fingerprint(matched) if matched else "")
+    def allowlisted(self, relative, rule, matched):
+        """True when an unused allowlist entry covers this finding; the entry
+        is then used up. Only secret-* rules can be allowlisted."""
+        key = (relative, rule, fingerprint(matched))
         if (rule.startswith("secret-") and key not in self.allowlist_used
                 and valid_reason(self.allowlist.get(key))):
             self.allowlist_used.add(key)
-            return
-        self.error(self.root / relative, message)
+            return True
+        return False
 
     def check_private_paths(self):
         for relative in self.file_set.paths:
             reason = private_path_reason(relative)
             if reason:
-                self.boundary_error(relative, "private-path",
-                                    "private-only path (private-path: %s)" % reason)
+                self.error(self.root / relative,
+                           "private-only path (private-path: %s)" % reason,
+                           rule="AAT-STRUCT-091")
 
     def check_index(self):
         for relative in self.file_set.unmerged:
             self.error(self.root / relative,
-                       "unmerged index entry (index: resolve the conflict first)")
+                       "unmerged index entry (index: resolve the conflict first)",
+                       rule="AAT-STRUCT-092")
 
     def read_working_copy(self, relative):
         """Bytes of the working-tree file, or None when it is missing, not a
@@ -1531,7 +1785,7 @@ class Validator:
         # lstat every actual component from the root rather than comparing
         # spellings with recorded links: a case-insensitive filesystem lets
         # docs/swapdir name the junction recorded as docs/SWAPDIR.
-        if self.linked(path) or _any_link(self.root, path):
+        if self.linked(path):
             return None
         try:
             if not stat.S_ISREG(os.lstat(path).st_mode):
@@ -1544,7 +1798,7 @@ class Validator:
             # Redacted: the rule and path only, never the exception text.
             self.error(self.root / relative,
                        "working copy cannot be read (read: the file was not "
-                       "scanned)")
+                       "scanned)", rule="AAT-STRUCT-003")
             return None
 
     def check_secrets(self):
@@ -1563,7 +1817,8 @@ class Validator:
                 if staged is None:
                     self.error(self.root / relative,
                                "staged copy cannot be read (index: the object is "
-                               "missing or git failed; it was not scanned)")
+                               "missing or git failed; it was not scanned)",
+                               rule="AAT-STRUCT-093")
                 else:
                     sources.append(staged)
             working = self.read_working_copy(relative)
@@ -1579,7 +1834,8 @@ class Validator:
             except UnicodeDecodeError:
                 if not warned:
                     self.warn(self.root / relative,
-                              "not scanned for secrets (not readable as UTF-8 text)")
+                              "not scanned for secrets (not readable as UTF-8 text)",
+                              rule="AAT-STRUCT-005")
                     warned = True
                 continue
             seen = {}  # occurrences counted within this source only
@@ -1595,11 +1851,12 @@ class Validator:
                         if (base, seen[base]) in reported:
                             continue
                         reported.add((base, seen[base]))
-                        self.boundary_error(
-                            relative, rule,
-                            "line %d: likely %s (%s, fingerprint %s)"
-                            % (number, description, rule, print_),
-                            match.group(0))
+                        if self.allowlisted(relative, rule, match.group(0)):
+                            continue
+                        self.error(self.root / relative,
+                                   "line %d: likely %s (%s, fingerprint %s)"
+                                   % (number, description, rule, print_),
+                                   rule="AAT-STRUCT-094")
 
     def check_distributable(self):
         publishable = set(self.file_set.paths)
@@ -1610,22 +1867,24 @@ class Validator:
         for relative in sorted(selected | set(distributable_files(self.root, self.links))):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:
-                self.boundary_error(
-                    relative, "distributable",
+                self.error(
+                    self.root / relative,
                     "maintainer-only or private file in a distributable asset "
-                    "(distributable: consumers would copy it)")
+                    "(distributable: consumers would copy it)",
+                    rule="AAT-STRUCT-095")
             if parts[:2] == [".claude", "agents"] and (
                     len(parts) != 3 or not parts[-1].endswith(".md")):
-                self.boundary_error(
-                    relative, "distributable",
+                self.error(
+                    self.root / relative,
                     ".claude/agents/ holds only Markdown agent files "
-                    "(distributable: no subfolders or other file types)")
+                    "(distributable: no subfolders or other file types)",
+                    rule="AAT-STRUCT-096")
             if relative not in publishable:
-                self.boundary_error(
-                    relative, "distributable",
+                self.error(
+                    self.root / relative,
                     "would be copied with the asset but is not in the "
                     "publishable file set (distributable: ignored or untracked "
-                    "files are never reviewed)")
+                    "files are never reviewed)", rule="AAT-STRUCT-097")
 
     def check_allowlist(self):
         for key in sorted(self.allowlist):
@@ -1633,35 +1892,57 @@ class Validator:
             label = rule + (" " + print_ if print_ else "")
             if not rule.startswith("secret-"):
                 self.error(self.root / relative,
-                           "allowlist only covers secret-* rules (%s)" % label)
+                           "allowlist only covers secret-* rules (%s)" % label,
+                           rule="AAT-STRUCT-098")
             elif not valid_reason(self.allowlist[key]):
                 self.error(self.root / relative,
-                           "allowlist entry has no reason (%s)" % label)
-            elif key not in self.allowlist_used:
+                           "allowlist entry has no reason (%s)" % label,
+                           rule="AAT-STRUCT-098")
+            elif (key not in self.allowlist_used
+                  and "check_secrets" not in self.failed_checks):
                 self.error(self.root / relative,
-                           "stale allowlist entry (%s); it suppresses nothing" % label)
+                           "stale allowlist entry (%s); it suppresses nothing" % label,
+                           rule="AAT-STRUCT-099")
+
+    def _guarded(self, name, check, *args):
+        """Return check(*args). An unexpected exception becomes one error that
+        never holds the exception text, and None is returned."""
+        try:
+            return check(*args)
+        except Exception as exc:
+            self.failed_checks.add(name)
+            self.error(self.root, "internal validator error in %s (%s); the "
+                       "structure was not fully checked"
+                       % (name, exc.__class__.__name__), rule="AAT-STRUCT-001")
+            return None
 
     def run(self):
-        self.file_set = publishable_files(self.root)
+        self.file_set = self._guarded("publishable_files", publishable_files,
+                                      self.root)
+        if self.file_set is None:
+            # Without a file set nothing can be audited, as with a git failure.
+            self.file_set = FileSet("unknown", [], {}, (), ())
+            return self.errors
         if self.file_set.failure:
             self.error(self.root, "git checkout cannot be audited from the "
                        "index (%s); fix git or audit a clean archive instead"
-                       % self.file_set.failure)
+                       % self.file_set.failure, rule="AAT-STRUCT-002")
             return self.errors
-        self.check_links()
-        self.check_required_files()
-        skill_names = self.check_skills()
-        self.check_agents(skill_names)
-        self.check_plugin_manifest()
-        self.check_marketplace()
-        self.check_duplicate_components()
-        self.check_markdown()
-        self.check_no_android_project()
-        self.check_index()
-        self.check_private_paths()
-        self.check_secrets()
-        self.check_distributable()
-        self.check_allowlist()
+        self.links = sorted(self.file_set.links)
+        self._guarded("check_links", self.check_links)
+        self._guarded("check_required_files", self.check_required_files)
+        skill_names = self._guarded("check_skills", self.check_skills)
+        self._guarded("check_agents", self.check_agents, skill_names)
+        self._guarded("check_plugin_manifest", self.check_plugin_manifest)
+        self._guarded("check_marketplace", self.check_marketplace)
+        self._guarded("check_duplicate_components", self.check_duplicate_components)
+        self._guarded("check_markdown", self.check_markdown)
+        self._guarded("check_no_android_project", self.check_no_android_project)
+        self._guarded("check_index", self.check_index)
+        self._guarded("check_private_paths", self.check_private_paths)
+        self._guarded("check_secrets", self.check_secrets)
+        self._guarded("check_distributable", self.check_distributable)
+        self._guarded("check_allowlist", self.check_allowlist)
         return self.errors
 
 
@@ -1673,28 +1954,72 @@ def validate(root, allowlist=None):
     return validator.errors, validator.warnings
 
 
+def sorted_diagnostics(diagnostics):
+    """The diagnostics in their fixed order."""
+    return sorted(diagnostics, key=lambda d: (d["path"], d["ruleId"],
+                                              d["severity"], d["message"]))
+
+
+def validate_diagnostics(root, allowlist=None):
+    """Return (sorted diagnostics, file set mode) for the toolkit at root."""
+    validator = Validator(root, allowlist)
+    validator.run()
+    return sorted_diagnostics(validator.diagnostics), validator.file_set.mode
+
+
+def _print_line(text):
+    """Print text, escaping characters that stdout cannot encode (a file name
+    may hold undecodable bytes) instead of raising."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Structural checks for android-agent-toolkit. Passing does "
                     "not show that Claude discovers the assets or that any "
                     "Android project builds.")
-    parser.add_argument("--root", default=str(Path(__file__).resolve().parent.parent),
+    parser.add_argument("--root",
                         help="toolkit root directory (default: parent of scripts/)")
+    parser.add_argument("--format", choices=("text", "json"), default="text",
+                        help="output format (default: text)")
     args = parser.parse_args(argv)
 
-    root = Path(args.root)
-    if not root.is_dir():
+    try:
+        # Resolved here, not as the argparse default, so a failure is caught.
+        root = Path(__file__).resolve().parent.parent if args.root is None \
+            else Path(args.root)
+        is_directory = root.is_dir()
+    except ROOT_ACCESS_ERRORS as exc:
+        print("usage error: %s" % RootError(exc), file=sys.stderr)
+        return 2
+    if not is_directory:
         print("usage error: root is not a directory: %s" % root, file=sys.stderr)
         return 2
-
-    validator = Validator(root)
+    try:
+        validator = Validator(root)
+    except RootError as exc:
+        print("usage error: %s" % exc, file=sys.stderr)
+        return 2
     validator.run()
     errors, warnings = validator.errors, validator.warnings
     mode = validator.file_set.mode
-    for message in warnings:
-        print("WARN  %s" % message)
-    for message in errors:
-        print("ERROR %s" % message)
+    if args.format == "json":
+        print(json.dumps({
+            "schemaVersion": 1,
+            "tool": "validate_toolkit",
+            "ok": not errors,
+            "fileSet": mode,
+            "summary": {"errors": len(errors), "warnings": len(warnings)},
+            "diagnostics": sorted_diagnostics(validator.diagnostics),
+        }, indent=2, sort_keys=True, ensure_ascii=True))
+        return 1 if errors else 0
+    for severity, label in (("warning", "WARN "), ("error", "ERROR")):
+        for found in validator.diagnostics:
+            if found["severity"] == severity:
+                _print_line("%s [%s] %s: %s [%s]" % (
+                    label, found["source"], found["path"], found["message"],
+                    found["ruleId"]))
     if errors:
         print("FAILED: %d structural error(s), %d warning(s), file set: %s"
               % (len(errors), len(warnings), mode))
