@@ -635,6 +635,15 @@ class FixtureCase(FixtureBase):
                              {"android-architect": {"Bash": "test reason"}}):
             self.assertEqual(self.errors(), [])
 
+    def test_agent_tool_exception_without_reason_rejected(self):
+        self.edit(AGENT, "tools: Read, Glob, Grep", "tools: Read, Glob, Grep, Bash")
+        expected = "tools entry (fingerprint %s) is not read-only" % fingerprint("Bash")
+        for reason in ("", "   ", None, 3):
+            with self.subTest(reason=reason):
+                with mock.patch.dict(validate_toolkit.AGENT_TOOL_EXCEPTIONS,
+                                     {"android-architect": {"Bash": reason}}):
+                    self.assertTrue(any(expected in e for e in self.errors()))
+
     def test_real_agent_is_read_only(self):
         errors = self.errors()
         for fragment in ("not read-only", "'tools' is required",

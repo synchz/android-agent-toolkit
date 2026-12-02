@@ -191,7 +191,8 @@ AGENT_FIELDS = {
 AGENT_READ_ONLY_TOOLS = {"Read", "Glob", "Grep"}
 # Maps an agent name to {tool: written reason} for any tool beyond the
 # read-only set. Adding an entry is the documented way to justify an extra
-# capability.
+# capability. The reason must be non-blank text; a blank or non-string
+# reason does not grant the tool.
 AGENT_TOOL_EXCEPTIONS = {}
 # Subagents docs, https://code.claude.com/docs/en/sub-agents (read 2026-12-02):
 # "For security reasons, plugin subagents don't support the `hooks`,
@@ -1138,7 +1139,9 @@ class Validator:
             else:
                 allowed = set(AGENT_READ_ONLY_TOOLS)
                 if isinstance(name, str):
-                    allowed |= set(AGENT_TOOL_EXCEPTIONS.get(name, {}))
+                    allowed |= {tool for tool, reason
+                                in AGENT_TOOL_EXCEPTIONS.get(name, {}).items()
+                                if isinstance(reason, str) and reason.strip()}
                 for tool in _as_list(data["tools"]):
                     if tool not in allowed:
                         self.error(agent_file,
