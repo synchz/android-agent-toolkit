@@ -23,6 +23,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1146,6 +1147,58 @@ class BoundaryCase(FixtureBase):
                                     "(PermissionError: Permission denied)" in e
                                     for e in errors), errors)
                 self.assertFalse([e for e in errors if self._tmp.name in e], errors)
+
+    def test_tree_directory_unlistable_only_for_the_file_set_is_reported(self):
+        self.write("docs/hidden/note.md", "token " + "gh" + "p_" + "A1b2" * 9 + "\n")
+        hidden = self.fixture.resolve() / "docs" / "hidden"
+        real_scandir, real_open = os.scandir, os.open
+        real_files = validate_toolkit.publishable_files
+        failing, failed = [], []
+
+        def fail_for(path, name):
+            if failing and str(path) == name:
+                failed.append(name)
+                raise PermissionError(13, "Permission denied", str(hidden))
+
+        def scandir(path):
+            fail_for(path, str(hidden))
+            return real_scandir(path)
+
+        def opening(path, *args, **kwargs):
+            fail_for(path, "hidden")
+            return real_open(path, *args, **kwargs)
+
+        def files(*args):
+            failing.append(True)
+            try:
+                return real_files(*args)
+            finally:
+                if not persistent:
+                    failing.clear()
+
+        key = ("docs/hidden/note.md", "secret-github-token", "0" * 12)
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for persistent in (False, True):
+                failing.clear()
+                failed.clear()
+                with self.subTest(by_fd=by_fd, persistent=persistent), \
+                        mock.patch.object(validate_toolkit, "FD_WALK", by_fd), \
+                        mock.patch.object(validate_toolkit.os, "scandir", scandir), \
+                        mock.patch.object(validate_toolkit.os, "open", opening), \
+                        mock.patch.object(validate_toolkit, "publishable_files",
+                                          files), \
+                        scrubbed_git_environ():
+                    found, mode = validate_toolkit.validate_diagnostics(
+                        self.fixture, {key: "Test entry."})
+                    self.assertEqual(mode, "tree")
+                    self.assertTrue(failed, "fixture precondition: not reached")
+                    self.assertEqual([d["ruleId"] for d in found
+                                      if d["path"] == "docs/hidden"],
+                                     ["AAT-STRUCT-004"])
+                    # Not scanned, so the allowlist entry is not called stale.
+                    self.assertEqual([d["ruleId"] for d in found
+                                      if d["path"] == key[0]], ["AAT-STRUCT-006"])
+                    self.assertNotIn(self._tmp.name, json.dumps(found))
 
     def test_fifo_is_reported_and_never_opened(self):
         if not hasattr(os, "mkfifo"):
@@ -3082,10 +3135,17 @@ class ContractCase(FixtureBase):
             ('["Read": "a # b"]', ['Read": "a # b']),
             ('["Read": "a,b", Glob]', ['Read": "a,b', "Glob"]),
             ('["Read":"a,b", Glob]', ['Read":"a,b', "Glob"]),
+            ('["Read":"a # b", Glob]', ['Read":"a # b', "Glob"]),
+            ('["Read":"a # b", Glob] # note', ['Read":"a # b', "Glob"]),
+            ('["Read":"a]", Glob]', ['Read":"a]', "Glob"]),
             ("[Glob, Read: 'a,b']", ["Glob", "Read: 'a,b'"]),
             ('["Read": "a,b", "Glob": "c,d"]', ['Read": "a,b', 'Glob": "c,d']),
             ('[["a,b"], Glob]', ['["a,b"]', "Glob"]),
             ('[["a # b"], Glob]', ['["a # b"]', "Glob"]),
+            ("[[Read], Glob]", ["[Read]", "Glob"]),
+            ("[[Read]] # note]", ["[Read]"]),
+            ("[Glob, {Read: [x]}] # note", ["Glob", "{Read: [x]}"]),
+            ("['[', \"]\", Read]", ["[", "]", "Read"]),
         ]
         for text, expected in valid:
             with self.subTest(valid=text):
@@ -3097,7 +3157,13 @@ class ContractCase(FixtureBase):
         for value in ('["Read" # Marker7Q]', "[Read # Marker7Q]",
                       "[Read, # Marker7Q]", "[# Marker7Q]", "[ # Marker7Q]",
                       "['Read', 'Glob' # it's Marker7Q]",
-                      '["Read" # "Marker7Q"]', '["Read": "Marker7Q]'):
+                      '["Read" # "Marker7Q"]', '["Read": "Marker7Q]',
+                      '["Read":"Marker7Q]', '["Read":"a" # Marker7Q]',
+                      # The only closing bracket belongs to the nested list.
+                      "[[Marker7Q]", "[[Read] # Marker7Q]", "[Glob, [Marker7Q]",
+                      '[["Marker7Q]"]', "[Read, {Glob: [Marker7Q]",
+                      "[Read, {Marker7Q]", "[Read] Marker7Q]",
+                      "[Read]# Marker7Q]"):
             with self.subTest(value=value):
                 self.write(SKILL, "---\nname: android-select-architecture\n"
                            "allowed-tools: " + value + "\n"
@@ -3143,7 +3209,10 @@ class ContractCase(FixtureBase):
         marker = "Outside" + "Marker" + "K4w8"
         external = self.outside("outside.md")
         external.write_text(marker + "\n", encoding="utf-8")
-        self.append("docs/architecture.md", "\n[x](../../outside/outside.md)\n")
+        self.write("docs/inside-target.md", "Inside.\n")
+        self.append("docs/architecture.md",
+                    "\n[x](../../outside/outside.md) [y](inside-target.md) "
+                    "[z](%2e%2e/%2e%2e/outside/escaped.md)\n")
         data = json.loads((self.fixture / MANIFEST).read_text(encoding="utf-8"))
         data["skills"] = "./../outside/"
         data["agents"].append("./../outside/outside.md")
@@ -3164,15 +3233,29 @@ class ContractCase(FixtureBase):
                 return real(path, *args, **kwargs)
             return record
 
+        # (calling function, path). The link tests call lstat as well, so the
+        # caller tells the target check apart. No realpath: it calls lstat.
+        looked_up, real_lstat = [], os.lstat
+
+        def lstat(path, *args, **kwargs):
+            looked_up.append((sys._getframe(1).f_code.co_name,
+                              os.path.abspath(os.fsdecode(path))))
+            return real_lstat(path, *args, **kwargs)
+
         with mock.patch.object(Path, "exists", spy(Path.exists)), \
                 mock.patch.object(Path, "is_file", spy(Path.is_file)), \
                 mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
                 mock.patch.object(Path, "read_text", spy(Path.read_text)), \
-                mock.patch("builtins.open", spy(open)):
+                mock.patch("builtins.open", spy(open)), \
+                mock.patch.object(os, "lstat", lstat):
             self.errors()
         self.assertTrue(touched, "fixture precondition: nothing was recorded")
         outside = os.path.realpath(str(external.parent))
         self.assertEqual([p for p in touched if p.startswith(outside)], [])
+        inside = os.path.join(os.path.realpath(str(self.fixture)),
+                              "docs", "inside-target.md")
+        self.assertIn(("check_markdown", inside), looked_up)
+        self.assertEqual([p for _, p in looked_up if p.startswith(outside)], [])
 
     def test_contract_symlink_escape(self):
         marker = "Outside" + "Marker" + "K4w8"
@@ -3423,17 +3506,43 @@ class LinkAndRootCase(FixtureBase):
         if not hasattr(os, "mkfifo"):
             self.skipTest("named pipes are not supported here")
         self.write("docs/victim.md", "x\n")
-        path = self.fixture / "docs" / "victim.md"
+        # A child process, so a blocking open fails this test, not the run.
+        code = textwrap.dedent("""\
+            import json, os, sys
+            sys.path.insert(0, sys.argv[1])
+            import validate_toolkit as v
+            validator = v.Validator(sys.argv[2])
+            path = validator.root / "docs" / "victim.md"
+            real_open, real_close = os.open, os.close
+            swapped, live = [], set()
 
-        def swap():
-            path.unlink()
-            os.mkfifo(str(path))
+            def opening(name, *args, **kwargs):
+                if name == "victim.md" and not swapped:
+                    swapped.append(name)
+                    path.unlink()
+                    os.mkfifo(str(path))
+                fd = real_open(name, *args, **kwargs)
+                live.add(fd)
+                return fd
 
-        validator = validate_toolkit.Validator(self.fixture)
-        with self.swap_at_open("victim.md", swap):  # would hang when blocking
-            self.assertIsNone(validator.read(validator.root / "docs" / "victim.md"))
-        self.assertEqual([d["ruleId"] for d in validator.diagnostics],
-                         ["AAT-STRUCT-012"])
+            def closing(fd):
+                live.discard(fd)
+                real_close(fd)
+
+            os.open, os.close = opening, closing
+            data = validator.read(path)
+            print(json.dumps([swapped, data, len(live),
+                              [d["ruleId"] for d in validator.diagnostics]]))
+            """)
+        try:
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", code, str(SCRIPTS), str(self.fixture)],
+                capture_output=True, text=True, env=git_env(), timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("opening a named pipe blocked")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         [["victim.md"], None, 0, ["AAT-STRUCT-012"]])
 
     @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
     def test_nested_walk_with_a_swapped_ancestor_lists_nothing_outside(self):

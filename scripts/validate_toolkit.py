@@ -144,7 +144,8 @@ Supported YAML subset (frontmatter):
     - every value is a string or a list of strings; escapes are not decoded
     - indentation inside a block is not compared, so a deeper '- item' line is
       an item of the same list
-    - a list item that is itself a list or a mapping stays text, not parsed
+    - a list item that is itself a list or a mapping stays text, not parsed, but
+      in an inline list its brackets and braces must be closed
     - an indented or inline mapping, a tag, an anchor or an alias as the value
       of a key is refused (AAT-STRUCT-023), a malformed line, quote or inline
       list too (AAT-STRUCT-021), and a duplicate key (AAT-STRUCT-022)
@@ -424,29 +425,27 @@ QUOTED_SCALAR_RE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*\'''')
 AFTER_QUOTED_RE = re.compile(r"\s*(?::.*|\s#.*)?$")
 
 
-def _opens_quoted(text, before, position):
+def _opens_quoted(text, before, position, closed):
     """True when a quote at position in an inline list starts a scalar. before
-    is the index of the last non-blank character in front of it."""
-    return text[before] in "[{," or (
-        text[position - 1].isspace() and text[before] == ":")
+    is the index of the last non-blank character in front of it and closed that
+    of the last closing quote, after which a mapping colon needs no blank
+    behind it. Each is -1 when there is none."""
+    return before < 0 or text[before] in "[{," or (
+        text[before] == ":" and (text[position - 1].isspace()
+                                 or 0 <= closed == before - 1))
 
 
 def _split_flow_items(inner):
     """The text of each item of an inline list. A comma inside a quoted scalar,
     such as the value of a mapping item, does not split it."""
     items, start = [], 0
-    # before: index of the last non-blank character. closed: index of the last
-    # closing quote, after which a mapping colon needs no blank behind it.
-    before = closed = position = -1
+    before = closed = position = -1  # before, closed: see _opens_quoted
     while position + 1 < len(inner):
         position += 1
         char = inner[position]
         if char.isspace():
             continue
-        if char in "\"'" and (before < 0
-                              or _opens_quoted(inner, before, position)
-                              or (inner[before] == ":"
-                                  and 0 <= closed == before - 1)):
+        if char in "\"'" and _opens_quoted(inner, before, position, closed):
             quoted = QUOTED_SCALAR_RE.match(inner, position)
             if quoted:
                 position = closed = quoted.end() - 1
@@ -459,10 +458,14 @@ def _split_flow_items(inner):
 
 
 def _without_flow_comment(raw):
-    """raw, an inline list, without its trailing comment. Only a '#' outside
-    quotes starts one. Returns raw unchanged when a list item's quote is not
-    closed, which _list_item reports, and "" when a nested one is not."""
-    before = position = 0  # before: index of the last non-blank character
+    """raw, an inline list, up to the bracket that closes it. Only a comment
+    may follow. Brackets and braces count outside quotes and must match, so the
+    bracket of a nested list never closes the outer one. Returns raw unchanged
+    when a list item's quote is not closed, which _list_item reports, and ""
+    for any other list that is not closed."""
+    before = position = 0  # before, closed: see _opens_quoted
+    closed = -1
+    expected = ["]"]  # closers of the open brackets and braces
     while position + 1 < len(raw):
         position += 1
         char = raw[position]
@@ -471,14 +474,22 @@ def _without_flow_comment(raw):
         blank = raw[position - 1].isspace()
         opener = raw[before] in "[{,"
         if char == "#" and (blank or opener):
-            return raw[:position].rstrip()
-        if char in "\"'" and _opens_quoted(raw, before, position):
+            return ""
+        if char in "\"'" and _opens_quoted(raw, before, position, closed):
             quoted = QUOTED_SCALAR_RE.match(raw, position)
             if not quoted:
                 return raw if before == 0 or raw[before] == "," else ""
-            position = quoted.end() - 1
+            position = closed = quoted.end() - 1
+        elif char in "[{":
+            expected.append("]" if char == "[" else "}")
+        elif char in "]}":
+            if char != expected.pop():
+                return ""
+            if not expected:
+                rest = raw[position + 1:]
+                return raw[:position + 1] if re.match(r"\s*$|\s+#", rest) else ""
         before = position
-    return raw
+    return ""
 
 
 def _list_item(text, label, number):
@@ -643,9 +654,10 @@ def _inside(path, parent):
 # lists paths that have a conflict stage. links lists index entries that are
 # symbolic links or submodules. All three are empty in tree mode. failure is a
 # redacted reason when the root is a git work tree whose index could not be
-# read; paths are then empty and validation must fail, never fall back.
-FileSet = namedtuple("FileSet", "mode paths index unmerged links failure",
-                     defaults=(None, (), (), None))
+# read; paths are then empty and validation must fail, never fall back. problems
+# holds the _lexical_walk problem triples met while listing paths in tree mode.
+FileSet = namedtuple("FileSet", "mode paths index unmerged links failure problems",
+                     defaults=(None, (), (), None, ()))
 
 WALK_EXCLUDED = {".git", "__pycache__"}
 # The boundary audit skips only .git; caches can hold private or secret files.
@@ -1008,10 +1020,6 @@ def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
     return sorted(files), sorted(set(links))
 
 
-def _audit_walk_files(root, root_fd=None):
-    return _lexical_walk(root, AUDIT_WALK_EXCLUDED, root_fd=root_fd)[0]
-
-
 def _any_link(root, path):
     """True when path, or any directory between root and path, is a symbolic
     link. Raises ValueError, without looking anything up, when path is not in
@@ -1244,7 +1252,10 @@ def publishable_files(root, root_fd=None):
     git_set = _git_files(root, root_fd)
     if git_set is not None:
         return git_set
-    return FileSet("tree", _audit_walk_files(root, root_fd), {}, (), ())
+    problems = []
+    paths, _ = _lexical_walk(root, AUDIT_WALK_EXCLUDED, problems=problems,
+                             root_fd=root_fd)
+    return FileSet("tree", paths, {}, (), (), problems=tuple(problems))
 
 
 # The one template a consumer merges, per docs/repository-boundaries.md.
@@ -1551,7 +1562,9 @@ class Validator:
         """Symbolic links and submodules are reported and never followed, so
         nothing outside the repository is read or published through them."""
         found = set(self.file_set.links)
-        problems = []
+        # What the file-set walk could not list was never scanned, even when
+        # this walk can list it.
+        problems = list(self.file_set.problems)
         found.update(_lexical_walk(self.root, (), set(self.file_set.links),
                                    problems, top_exclude={".git"},
                                    root_fd=self.root_fd)[1])
