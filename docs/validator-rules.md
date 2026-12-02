@@ -10,8 +10,10 @@ literal backslash is doubled (`\\`), then an undecodable file name byte becomes
 the literal text `\xNN` (two lowercase hex digits) and any other lone surrogate
 becomes the literal text `\uXXXX`. These are the decoded JSON strings, so a name
 that holds the text `\xff` stays distinct from one that holds the byte.
-`validate_diagnostics()` returns the same diagnostics in the same order. Exit
-code 0 means no errors, 1 means one or more errors and 2 means a usage error.
+`validate_diagnostics()` returns the tuple `(diagnostics, file_set_mode)`, which
+callers unpack; `diagnostics` matches the `diagnostics` field of the
+`--format json` document. Exit code 0 means no errors, 1 means one or more
+errors and 2 means a usage error.
 The tags have the
 meaning given in the validator docstring: `[claude]` is a documented Claude Code
 requirement or behaviour, and `[toolkit]` is a convention of this repository.

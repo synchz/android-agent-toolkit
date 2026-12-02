@@ -1723,31 +1723,42 @@ class BoundaryCase(FixtureBase):
         external.mkdir(parents=True)
         self.symlink("docs/linkdir", external)
         self.write("docs/extra.md", "[x](linkdir/x.md)\n")
-        real_exists = Path.exists
+        real_lstat = os.lstat
+        looked_up = []
 
-        def exists(path):
-            if "linkdir" in str(path):
+        def lstat(path, *args, **kwargs):
+            if str(path).endswith(os.path.join("linkdir", "x.md")):
+                looked_up.append(path)
                 raise PermissionError(13, "Permission denied")
-            return real_exists(path)
+            return real_lstat(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "exists", exists):
+        with mock.patch.object(os, "lstat", lstat):
             errors = self.errors()
+        self.assertEqual(looked_up, [])
         self.assertTrue(any("docs/linkdir: " + self.LINK_ERROR in e for e in errors),
                         errors)
         self.assertFalse([e for e in errors if "docs/extra.md" in e and "broken" in e],
                          errors)
 
-    def test_markdown_exists_failure_is_a_redacted_error(self):
-        self.write("docs/extra.md", "[x](locked-target.md)\n")
-        real_exists = Path.exists
+    def test_markdown_inaccessible_link_is_a_redacted_081(self):
+        self.write("docs/extra.md", "[x](locked/locked-target.md)\n")
+        real_exists, real_lstat = Path.exists, os.lstat
 
-        def exists(path):
-            if path.name == "locked-target.md":
+        def exists(path, *args, **kwargs):  # as on Python 3.14
+            return (path.name != "locked-target.md"
+                    and real_exists(path, *args, **kwargs))
+
+        def lstat(path, *args, **kwargs):
+            if os.path.basename(str(path)) == "locked-target.md":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_exists(path)
+            return real_lstat(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "exists", exists):
+        with mock.patch.object(Path, "exists", exists), \
+                mock.patch.object(os, "lstat", lstat), scrubbed_git_environ():
+            found, _ = validate_toolkit.validate_diagnostics(self.fixture)
             errors = self.errors()
+        self.assertEqual([d["ruleId"] for d in found if d["path"] == "docs/extra.md"],
+                         ["AAT-STRUCT-081"])
         matching = [e for e in errors if e.startswith("[toolkit] docs/extra.md: ")]
         self.assertEqual(len(matching), 1, errors)
         self.assertIn("cannot be checked", matching[0])
@@ -3011,6 +3022,11 @@ class ContractCase(FixtureBase):
             ("[Read#x, Glob] # note", ["Read#x", "Glob"]),
             ("[] # note", []),
             ('["Read": "a # b"]', ['Read": "a # b']),
+            ('["Read": "a,b", Glob]', ['Read": "a,b', "Glob"]),
+            ('["Read":"a,b", Glob]', ['Read":"a,b', "Glob"]),
+            ("[Glob, Read: 'a,b']", ["Glob", "Read: 'a,b'"]),
+            ('["Read": "a,b", "Glob": "c,d"]', ['Read": "a,b', 'Glob": "c,d']),
+            ('[["a,b"], Glob]', ['["a,b"]', "Glob"]),
             ('[["a # b"], Glob]', ['["a # b"]', "Glob"]),
         ]
         for text, expected in valid:
@@ -3585,15 +3601,35 @@ class LinkAndRootCase(FixtureBase):
 
     def test_inaccessible_root_is_a_usage_error(self):
         failure = PermissionError(13, "secret", "/abs/path")
-        for method in ("is_dir", "resolve"):
+        real_stat = os.stat
+
+        def refuse(path, *args, **kwargs):
+            if str(path) in (str(self.fixture), str(ROOT)):
+                raise failure
+            return real_stat(path, *args, **kwargs)
+
+        for method in ("stat", "resolve"):
             for argv in ((), ("--root", str(self.fixture)),
                          ("--root", str(self.fixture), "--format", "json")):
                 with self.subTest(method=method, argv=argv):
-                    with mock.patch.object(Path, method, side_effect=failure):
-                        code, out, err = self.run_main(*argv)
+                    if method == "stat":
+                        with mock.patch.object(os, "stat", refuse), \
+                                mock.patch.object(Path, "is_dir", return_value=False):
+                            code, out, err = self.run_main(*argv)
+                    else:
+                        with mock.patch.object(Path, method, side_effect=failure):
+                            code, out, err = self.run_main(*argv)
                     self.assertEqual((code, out), (2, ""))
                     self.assertEqual(err, "usage error: root cannot be accessed "
                                           "(PermissionError)\n")
+
+    def test_root_that_is_missing_or_a_file_is_a_usage_error(self):
+        for root in (self.fixture / "absent", self.fixture / "README.md",
+                     self.fixture / "README.md" / "below"):
+            with self.subTest(root=root.name):
+                self.assertEqual(
+                    self.run_main("--root", str(root)),
+                    (2, "", "usage error: root is not a directory: %s\n" % root))
 
     def test_inaccessible_root_in_the_constructor_is_redacted(self):
         failure = PermissionError(13, "secret", "/abs/path")

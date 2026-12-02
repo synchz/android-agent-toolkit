@@ -407,21 +407,38 @@ QUOTED_SCALAR_RE = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*\'''')
 AFTER_QUOTED_RE = re.compile(r"\s*(?::.*|\s#.*)?$")
 
 
+def _opens_quoted(text, before, position):
+    """True when a quote at position in an inline list starts a scalar. before
+    is the index of the last non-blank character in front of it."""
+    return text[before] in "[{," or (
+        text[position - 1].isspace() and text[before] == ":")
+
+
 def _split_flow_items(inner):
-    """The text of each item of an inline list. A comma inside a quoted item
-    does not split it."""
+    """The text of each item of an inline list. A comma inside a quoted scalar,
+    such as the value of a mapping item, does not split it."""
     items, start = [], 0
-    while True:
-        first = start
-        while first < len(inner) and inner[first].isspace():
-            first += 1
-        quoted = QUOTED_SCALAR_RE.match(inner, first)
-        comma = inner.find(",", quoted.end() if quoted else first)
-        if comma < 0:
-            items.append(inner[start:])
-            return items
-        items.append(inner[start:comma])
-        start = comma + 1
+    # before: index of the last non-blank character. closed: index of the last
+    # closing quote, after which a mapping colon needs no blank behind it.
+    before = closed = position = -1
+    while position + 1 < len(inner):
+        position += 1
+        char = inner[position]
+        if char.isspace():
+            continue
+        if char in "\"'" and (before < 0
+                              or _opens_quoted(inner, before, position)
+                              or (inner[before] == ":"
+                                  and 0 <= closed == before - 1)):
+            quoted = QUOTED_SCALAR_RE.match(inner, position)
+            if quoted:
+                position = closed = quoted.end() - 1
+        elif char == ",":
+            items.append(inner[start:position])
+            start = position + 1
+        before = position
+    items.append(inner[start:])
+    return items
 
 
 def _without_flow_comment(raw):
@@ -438,7 +455,7 @@ def _without_flow_comment(raw):
         opener = raw[before] in "[{,"
         if char == "#" and (blank or opener):
             return raw[:position].rstrip()
-        if char in "\"'" and (opener or (blank and raw[before] == ":")):
+        if char in "\"'" and _opens_quoted(raw, before, position):
             quoted = QUOTED_SCALAR_RE.match(raw, position)
             if not quoted:
                 return raw if before == 0 or raw[before] == "," else ""
@@ -1895,11 +1912,16 @@ class Validator:
                                "would break when the skill is copied %s"
                                % (number, where), rule="AAT-STRUCT-082")
                 elif self.linked(destination):
-                    # exists() would follow it.
+                    # check_links reports the link itself.
                     continue
                 else:
+                    # Not exists(): on Python 3.14 it is False for a target
+                    # that cannot be reached, which is not a missing one.
                     try:
-                        present = destination.exists()
+                        os.lstat(destination)
+                    except FileNotFoundError:
+                        self.error(path, "line %d: broken link %s" % (number, where),
+                                   rule="AAT-STRUCT-080")
                     except (OSError, ValueError) as exc:
                         reason = exc.__class__.__name__
                         if isinstance(exc, OSError) and exc.strerror:
@@ -1907,10 +1929,6 @@ class Validator:
                         self.error(path, "line %d: link target cannot be checked "
                                    "(%s) %s" % (number, reason, where),
                                    rule="AAT-STRUCT-081")
-                        continue
-                    if not present:
-                        self.error(path, "line %d: broken link %s" % (number, where),
-                                   rule="AAT-STRUCT-080")
 
     def check_no_android_project(self):
         for path in self.walk():
@@ -2215,7 +2233,10 @@ def main(argv=None):
         # Resolved here, not as the argparse default, so a failure is caught.
         root = Path(__file__).resolve().parent.parent if args.root is None \
             else Path(args.root)
-        is_directory = root.is_dir()
+        # Not is_dir(): on Python 3.14 it is False for an inaccessible root.
+        is_directory = stat.S_ISDIR(os.stat(root).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        is_directory = False
     except ROOT_ACCESS_ERRORS as exc:
         print("usage error: %s" % RootError(exc), file=sys.stderr)
         return 2
