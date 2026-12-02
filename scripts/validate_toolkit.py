@@ -133,15 +133,31 @@ What this cannot check:
     - whether the instructions are good, complete or produce correct output
     - whether any generated Android project builds or runs
     - full YAML validity: only a small subset of YAML is parsed (see
-      parse_simple_yaml); nested mappings are reported as unsupported
+      parse_simple_yaml)
+
+Supported YAML subset (frontmatter):
+    - top-level 'key: value' lines that start in column one
+    - a plain or quoted value on one line, a '>' or '|' block, an inline list
+      on one line, or an indented list of '- item' lines
+    - blank lines and '#' comment lines at the top level, and a comment after a
+      plain value, an inline list or a quoted item of an indented list
+    - every value is a string or a list of strings; escapes are not decoded
+    - indentation inside a block is not compared, so a deeper '- item' line is
+      an item of the same list
+    - a list item that is itself a list or a mapping stays text, not parsed
+    - an indented or inline mapping, a tag, an anchor or an alias as the value
+      of a key is refused (AAT-STRUCT-023), a malformed line, quote or inline
+      list too (AAT-STRUCT-021), and a duplicate key (AAT-STRUCT-022)
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import functools
 import hashlib
+import io
 import json
 import os
 import re
@@ -288,6 +304,7 @@ RULES = {
     "AAT-STRUCT-003": "File cannot be read",
     "AAT-STRUCT-004": "Directory cannot be listed",
     "AAT-STRUCT-005": "File not scanned for secrets",
+    "AAT-STRUCT-006": "Allowlist entry cannot be verified",
     # 010 to 019: required files, links and escapes
     "AAT-STRUCT-010": "Required file is missing",
     "AAT-STRUCT-011": "Symbolic link or submodule",
@@ -673,8 +690,171 @@ NOT_A_DIRECTORY_ERRNOS = {errno.ELOOP, errno.ENOTDIR, errno.EMLINK}
 VANISHED_ERRNOS = {errno.ENOENT, errno.ENOTDIR}
 
 
-def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
-    """Return (files, links): sorted POSIX paths relative to base. Every name
+# Flags for a directory that is only passed through. O_PATH, where it exists,
+# needs search permission only, as opening a file below it by path would.
+TRAVERSE_FLAGS = DIRECTORY_OPEN_FLAGS | getattr(os, "O_PATH", 0)
+# O_NONBLOCK: opening a pipe that took the place of a file must not hang.
+FILE_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                   | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+                   | getattr(os, "O_CLOEXEC", 0))
+
+
+class PathRefused(Exception):
+    """A path that is not opened. kind is "outside" (not below the root),
+    "link" (goes through a link) or "irregular" (not a regular file)."""
+
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def _lexical_relative(root, path):
+    """POSIX path of path relative to root, "." for the root itself, or None
+    when it is outside. Judged as text; nothing is looked up."""
+    try:
+        relative = os.path.relpath(os.path.normpath(str(path)), str(root))
+    except ValueError:
+        return None
+    relative = relative.replace(os.sep, "/")
+    return None if relative.split("/")[0] == ".." else relative
+
+
+@contextlib.contextmanager
+def _pinned_root(root, root_fd=None):
+    """Yield root_fd when the caller holds one, otherwise a descriptor of root
+    that is closed afterwards. Yields None without descriptor support.
+
+    This is the one open by pathname. O_NOFOLLOW refuses a root whose last
+    component became a link. The directories above the root are trusted."""
+    if root_fd is not None or not FD_WALK:
+        yield root_fd
+        return
+    opened = os.open(str(root), TRAVERSE_FLAGS)
+    try:
+        yield opened
+    finally:
+        os.close(opened)
+
+
+def _open_component(name, parent_fd, flags):
+    """Descriptor of the entry name in parent_fd, never following a link."""
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno not in NOT_A_DIRECTORY_ERRNOS:
+            raise
+        # The errno for a link differs between systems, so ask what is there.
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            raise PathRefused("link") from None
+        raise
+
+
+def _open_below(root_fd, parts, flags):
+    """Descriptor of the directory at parts below root_fd, each component
+    opened from the one before it. flags apply to the last one. Returns
+    root_fd itself, which the caller must not close, when parts is empty."""
+    fd = root_fd
+    for position, name in enumerate(parts, start=1):
+        parent_fd = fd
+        try:
+            fd = _open_component(name, parent_fd,
+                                 flags if position == len(parts) else TRAVERSE_FLAGS)
+        finally:
+            if parent_fd != root_fd:
+                os.close(parent_fd)
+    return fd
+
+
+def safe_read(root, path, root_fd=None):
+    """Bytes of the regular file at path, which must lie below root. Raises
+    PathRefused, before any access when path is outside root, or OSError.
+
+    Where FD_WALK is true every component is opened relative to the descriptor
+    of the one before it, starting at the root, without following a link, and
+    the open descriptor must be a regular file before anything is read. A
+    component replaced by a link at any moment is therefore not read through.
+
+    Elsewhere (Windows) the components are tested for links, the type is
+    checked and the file is then opened by path. A replacement between the test
+    and the open is not detected there."""
+    relative = _lexical_relative(root, path)
+    if relative is None:
+        raise PathRefused("outside")
+    if relative == ".":
+        raise PathRefused("irregular")
+    parts = relative.split("/")
+    if not FD_WALK:
+        full = os.path.join(str(root), *parts)
+        if _any_link(root, full):
+            raise PathRefused("link")
+        if not stat.S_ISREG(os.lstat(full).st_mode):
+            raise PathRefused("irregular")
+        with open(full, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise PathRefused("irregular")
+            return handle.read()
+    with _pinned_root(root, root_fd) as top:
+        parent_fd = _open_below(top, parts[:-1], TRAVERSE_FLAGS)
+        try:
+            # Opening a device can have effects, so ask before opening. The
+            # type is checked again on the descriptor.
+            mode = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False).st_mode
+            if stat.S_ISLNK(mode):
+                raise PathRefused("link")
+            if not stat.S_ISREG(mode):
+                raise PathRefused("irregular")
+            fd = _open_component(parts[-1], parent_fd, FILE_OPEN_FLAGS)
+        finally:
+            if parent_fd != top:
+                os.close(parent_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PathRefused("irregular")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read()
+    finally:
+        os.close(fd)
+
+
+def list_directories(root, start, root_fd=None):
+    """Sorted names of the directories directly in start, a POSIX path below
+    root. Links are left out. Raises OSError or PathRefused when start cannot
+    be listed. See safe_read for what each platform guarantees."""
+    with _pinned_root(root, root_fd) as top:
+        if top is None:
+            target = os.path.join(str(root), *start.split("/"))
+        else:
+            target = _open_below(top, start.split("/"), DIRECTORY_OPEN_FLAGS)
+        try:
+            with os.scandir(target) as listing:
+                names = [entry.name for entry in listing]
+            found = []
+            for name in names:
+                try:
+                    if top is not None:
+                        info = os.stat(name, dir_fd=target, follow_symlinks=False)
+                    else:
+                        name_path = os.path.join(target, name)
+                        if is_link_or_junction(name_path):
+                            continue
+                        info = os.lstat(name_path)
+                except OSError as exc:
+                    if exc.errno in VANISHED_ERRNOS:
+                        continue
+                    raise
+                if stat.S_ISDIR(info.st_mode):
+                    found.append(name)
+            return sorted(found)
+        finally:
+            if top is not None:
+                os.close(target)
+
+
+def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
+                  *, start="", root_fd=None):
+    """Return (files, links): sorted POSIX paths relative to base, which is
+    root, or the directory start (a POSIX path) below it. Every name
     is tested for being a symbolic link before anything else; links are
     listed, never resolved or descended, so dangling links and links to
     directories are both caught. Only regular files are returned (checked
@@ -685,12 +865,15 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     cannot be listed (kind "unlistable") and every entry that is neither a
     regular file nor a directory (kind "irregular"); messages never hold an
     absolute path. Names in top_exclude are skipped only directly under
-    base. Where FD_WALK is true each directory is opened component by component
-    from a pinned descriptor of base without following a link, so a directory
+    base. Where FD_WALK is true base is reached from a descriptor of root
+    (root_fd when given) and each directory is opened component by component
+    from a pinned descriptor of base, without following a link, so a directory
     that is swapped for a link after it was classified is reported like any
-    other link. The number of open descriptors does not grow with depth. An
-    entry that is gone when its metadata is read is skipped."""
-    base = str(base)
+    other link. When base itself cannot be reached this way, its problem or
+    link is recorded as "." and nothing is listed. The number of open
+    descriptors does not grow with depth. An entry that is gone when its
+    metadata is read is skipped."""
+    steps = [name for name in start.split("/") if name]
     files, links = [], []
 
     def problem(*found):
@@ -756,28 +939,19 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                     irregular(prefix + name)
         return sorted(kept)
 
-    def open_directory(name, parent_fd, prefix):
-        """Descriptor of the directory, or None after reporting why not."""
-        try:
-            return os.open(name, DIRECTORY_OPEN_FLAGS, dir_fd=parent_fd)
-        except OSError as exc:
-            if exc.errno not in NOT_A_DIRECTORY_ERRNOS:
-                on_error(prefix, exc)
-                return None
-        # It was swapped after classification. The errno for a link differs
-        # between systems, so ask what is there now.
+    def open_directory(names, parent_fd, prefix):
+        """Descriptor of the directory at names below parent_fd, or None after
+        reporting why not."""
         relative = prefix.rstrip("/") or "."
         try:
-            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            link = stat.S_ISLNK(info.st_mode)
-        except OSError as exc:
-            if exc.errno in VANISHED_ERRNOS:
-                return None
-            link = False
-        if link:
+            return _open_below(parent_fd, names, DIRECTORY_OPEN_FLAGS)
+        except PathRefused:  # swapped for a link after classification
             links.append(relative)
-        else:
-            irregular(relative)
+        except OSError as exc:
+            if exc.errno in NOT_A_DIRECTORY_ERRNOS:
+                irregular(relative)
+            else:
+                on_error(prefix, exc)
         return None
 
     if FD_WALK:
@@ -790,7 +964,7 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                 walked += name + "/"
                 parent_fd = fd
                 try:
-                    fd = open_directory(name, parent_fd, walked)
+                    fd = open_directory([name], parent_fd, walked)
                 finally:
                     if parent_fd != base_fd:
                         os.close(parent_fd)
@@ -798,8 +972,10 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                     return None
             return fd
 
-        base_fd = open_directory(base, None, "")
-        if base_fd is not None:
+        def walk_below(top):
+            base_fd = open_directory(steps or ["."], top, "")
+            if base_fd is None:
+                return
             try:
                 pending = [""]
                 while pending:
@@ -815,10 +991,16 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                     pending += [prefix + name + "/" for name in reversed(children)]
             finally:
                 os.close(base_fd)
+
+        try:
+            with _pinned_root(root, root_fd) as top:
+                walk_below(top)
+        except OSError as exc:  # the root itself cannot be opened
+            on_error("", exc)
     else:
         # No descriptor support (Windows): walk by path. A directory swapped
         # between its classification and its listing is not detected here.
-        pending = [(base, "")]
+        pending = [(os.path.join(str(root), *steps), "")]
         while pending:
             current, prefix = pending.pop()
             pending += [(os.path.join(current, name), prefix + name + "/")
@@ -826,17 +1008,21 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     return sorted(files), sorted(set(links))
 
 
-def _audit_walk_files(root):
-    return _lexical_walk(root, AUDIT_WALK_EXCLUDED)[0]
+def _audit_walk_files(root, root_fd=None):
+    return _lexical_walk(root, AUDIT_WALK_EXCLUDED, root_fd=root_fd)[0]
 
 
 def _any_link(root, path):
-    """True when path, or any directory between root and path, is a
-    symbolic link."""
-    root, path = Path(root), Path(path)
-    for part in path.relative_to(root).parts:
-        root = root / part
-        if is_link_or_junction(root):
+    """True when path, or any directory between root and path, is a symbolic
+    link. Raises ValueError, without looking anything up, when path is not in
+    root."""
+    relative = _lexical_relative(root, path)
+    if relative is None:
+        raise ValueError("path is outside the root")
+    current = Path(root)
+    for part in Path(relative).parts:
+        current = current / part
+        if is_link_or_junction(current):
             return True
     return False
 
@@ -899,7 +1085,7 @@ def _git_rev_parse(git, root, *options):
     return os.fsdecode(out) if done.returncode == 0 and out else None
 
 
-def _git_location_is_default(git, root):
+def _git_location_is_default(git, root, root_fd=None):
     """True when git reads the checkout's own repository and index. The
     validator never reads os.environ, so instead of scrubbing inherited GIT_DIR,
     GIT_INDEX_FILE and similar variables it asks git where it is looking and
@@ -911,8 +1097,8 @@ def _git_location_is_default(git, root):
             return False
         expected = os.path.join(str(root), ".git")
         if os.path.isfile(expected):
-            with open(expected, "rb") as handle:
-                line = handle.readline().decode("utf-8", "replace").strip()
+            data = safe_read(root, expected, root_fd)
+            line = data.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
             if not line.startswith("gitdir:"):
                 return False
             expected = os.path.join(str(root), line[len("gitdir:"):].strip())
@@ -920,11 +1106,11 @@ def _git_location_is_default(git, root):
                              == os.path.normcase(os.path.realpath(b)))
         index = os.path.join(str(root), index) if not os.path.isabs(index) else index
         return same(git_dir, expected) and same(index, os.path.join(git_dir, "index"))
-    except OSError:
+    except (OSError, PathRefused):
         return False
 
 
-def _git_files(root):
+def _git_files(root, root_fd=None):
     """FileSet of index entries plus untracked-but-not-ignored files; None when
     git is missing or root is not the top of a work tree (tree mode). Once root
     is confirmed as a work tree top, a git problem is a failure FileSet, never
@@ -965,7 +1151,7 @@ def _git_files(root):
             return uninspectable
     except OSError:
         return uninspectable
-    if not _git_location_is_default(git, root):
+    if not _git_location_is_default(git, root, root_fd):
         return _git_failure("git is redirected away from the checkout's own "
                             ".git (for example by GIT_DIR or GIT_INDEX_FILE) "
                             "and was not trusted")
@@ -1042,7 +1228,7 @@ def _read_blobs(root, oids):
     return found
 
 
-def publishable_files(root):
+def publishable_files(root, root_fd=None):
     """Return the FileSet that could reach the public repository.
 
     In a git work tree whose top is root, that is every tracked file plus
@@ -1051,20 +1237,21 @@ def publishable_files(root):
     is in the index. Anywhere else (no git, not a work tree, root inside
     another repository) every file under root counts, as it would in a release
     archive, including cache directories. A git work tree whose index cannot
-    be read gives a FileSet with failure set, never tree mode.
+    be read gives a FileSet with failure set, never tree mode. root_fd is a
+    descriptor of root when the caller holds one.
     """
     root = Path(root).resolve()
-    git_set = _git_files(root)
+    git_set = _git_files(root, root_fd)
     if git_set is not None:
         return git_set
-    return FileSet("tree", _audit_walk_files(root), {}, (), ())
+    return FileSet("tree", _audit_walk_files(root, root_fd), {}, (), ())
 
 
 # The one template a consumer merges, per docs/repository-boundaries.md.
 DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
 
 
-def distributable_files(root, prune=()):
+def distributable_files(root, prune=(), root_fd=None):
     """Return sorted POSIX paths, relative to root, that a consumer copies,
     following the copy rules in docs/repository-boundaries.md exactly:
     DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
@@ -1072,29 +1259,29 @@ def distributable_files(root, prune=()):
     inside those directories, so caches, .git and ignored files count.
     Symbolic links are not followed; check_links reports them. Directories
     named in prune (root-relative POSIX paths of recorded submodules) are not
-    descended."""
+    descended. root_fd is a descriptor of root when the caller holds one."""
     root = Path(root).resolve()
     found = []
     template = root / DISTRIBUTED_TEMPLATE
     if not _any_link(root, template) and template.is_file():
         found.append(DISTRIBUTED_TEMPLATE)
-    bases = []
+    starts = []
     skills = root / ".claude" / "skills"
     if not _any_link(root, skills) and skills.is_dir():
         try:
-            bases += sorted(p for p in skills.iterdir()
-                            if not is_link_or_junction(p) and p.is_dir())
-        except OSError:
+            starts += [".claude/skills/%s/" % name for name
+                       in list_directories(root, ".claude/skills", root_fd)]
+        except (OSError, PathRefused):
             pass  # check_skills reports the unlistable directory
     agents = root / ".claude" / "agents"
     if not _any_link(root, agents) and agents.is_dir():
-        bases.append(agents)
-    for base in bases:
-        start = base.relative_to(root).as_posix() + "/"
+        starts.append(".claude/agents/")
+    for start in starts:
         if any(start.startswith(p + "/") or start == p + "/" for p in prune):
             continue
         inner = {p[len(start):] for p in prune if p.startswith(start)}
-        found += [start + name for name in _lexical_walk(base, (), inner)[0]]
+        found += [start + name for name
+                  in _lexical_walk(root, (), inner, start=start, root_fd=root_fd)[0]]
     return sorted(found)
 
 
@@ -1269,27 +1456,31 @@ class Validator:
         self.incomplete_scans = set()  # publishable paths not fully scanned
         self.unwalked = set()  # links and entries the walk could not read
         self.links = []
+        self.root_fd = None  # descriptor of the root while run() is active
 
     def rel(self, path):
         """Lexical POSIX path relative to the root; never resolves links. A
         path outside the root gives ".", so output never names one."""
-        try:
-            relative = os.path.relpath(os.path.normpath(str(path)), str(self.root))
-        except ValueError:
-            return "."
-        relative = relative.replace(os.sep, "/")
-        return "." if relative.split("/")[0] == ".." else relative
+        relative = _lexical_relative(self.root, path)
+        return "." if relative is None else relative
+
+    def contains(self, path):
+        """True when path lexically lies in the root. Nothing is looked up."""
+        return _lexical_relative(self.root, path) is not None
 
     def linked(self, path):
         """True when path is, or lies beneath, a link. Call this before any
-        stat, read or open of a path under the root."""
+        stat, read or open of a path under the root. A path outside the root
+        is never looked up and counts as linked, so callers leave it alone."""
+        if not self.contains(path):
+            return True
         relative = self.rel(path)
         if any(relative == link or relative.startswith(link + "/")
                for link in self.links):
             return True
         # self.links can be incomplete (check_links failed, or a directory can
         # be entered but not listed), so every component is tested as well.
-        return _inside(Path(path), self.root) and _any_link(self.root, path)
+        return _any_link(self.root, path)
 
     def _record(self, severity, path, message, source, rule):
         """Add a diagnostic and return its "[source] path: message" string."""
@@ -1306,13 +1497,25 @@ class Validator:
         self.warnings.append(self._record("warning", path, message, source, rule))
 
     def read(self, path):
-        if self.linked(path):
-            # Callers skip links; this is the last guard before the open.
-            self.error(path, "not read because the path goes through a link",
+        if not self.contains(path):
+            self.error(path, "not read because the path is outside the root",
                        rule="AAT-STRUCT-003")
             return None
         try:
-            return path.read_text(encoding="utf-8")
+            # Callers skip links; safe_read is the last guard.
+            if self.linked(path):
+                raise PathRefused("link")
+            data = safe_read(self.root, path, self.root_fd)
+            # Decoded like a text file: every line ending becomes a newline.
+            return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
+        except PathRefused as refused:
+            if refused.kind == "irregular":
+                self.error(path, "not a regular file; it is not read",
+                           rule="AAT-STRUCT-012")
+            else:
+                self.error(path, "not read because the path goes through a link",
+                           rule="AAT-STRUCT-003")
+            return None
         except (OSError, UnicodeDecodeError) as exc:
             # str(exc) can hold an absolute path or the undecodable bytes.
             reason = exc.__class__.__name__
@@ -1330,6 +1533,8 @@ class Validator:
     def lexical_walk(self, base, exclude=()):
         """_lexical_walk that never descends into a reported link, so the
         contents of a submodule directory are not read."""
+        if not self.contains(base):
+            return [], []
         start = self.rel(base)
         prune = set()
         for link in self.links:
@@ -1337,7 +1542,8 @@ class Validator:
                 prune.add(link)
             elif link.startswith(start + "/"):
                 prune.add(link[len(start) + 1:])
-        return _lexical_walk(base, exclude, prune)
+        return _lexical_walk(self.root, exclude, prune, root_fd=self.root_fd,
+                             start="" if start == "." else start)
 
     # -- individual checks -------------------------------------------------
 
@@ -1347,7 +1553,8 @@ class Validator:
         found = set(self.file_set.links)
         problems = []
         found.update(_lexical_walk(self.root, (), set(self.file_set.links),
-                                   problems, top_exclude={".git"})[1])
+                                   problems, top_exclude={".git"},
+                                   root_fd=self.root_fd)[1])
         for relative, message, kind in sorted(set(problems)):
             if kind == "unlistable":
                 self.error(self.root / relative, message, rule="AAT-STRUCT-004")
@@ -1408,9 +1615,10 @@ class Validator:
         if not skills_dir.is_dir():
             return names
         try:
-            skill_dirs = sorted(p for p in skills_dir.iterdir()
-                                if not self.linked(p) and p.is_dir())
-        except OSError:
+            found = list_directories(self.root, self.rel(skills_dir), self.root_fd)
+            skill_dirs = [skills_dir / name for name in found
+                          if not self.linked(skills_dir / name)]
+        except (OSError, PathRefused):
             self.error(skills_dir, "directory cannot be listed; the audit is "
                        "incomplete", rule="AAT-STRUCT-004")
             return None
@@ -1919,7 +2127,7 @@ class Validator:
                     # that cannot be reached, which is not a missing one.
                     try:
                         os.lstat(destination)
-                    except FileNotFoundError:
+                    except (FileNotFoundError, NotADirectoryError):
                         self.error(path, "line %d: broken link %s" % (number, where),
                                    rule="AAT-STRUCT-080")
                     except (OSError, ValueError) as exc:
@@ -1972,18 +2180,29 @@ class Validator:
         one on any parent directory (check_links has already reported it).
         Unless the file is missing, None marks the path's scan incomplete."""
         path = os.path.join(str(self.root), *relative.split("/"))
-        # lstat every actual component from the root rather than comparing
-        # spellings with recorded links: a case-insensitive filesystem lets
-        # docs/swapdir name the junction recorded as docs/SWAPDIR.
-        if self.linked(path):
-            self.incomplete_scans.add(relative)
-            return None
         try:
-            if not stat.S_ISREG(os.lstat(path).st_mode):
-                self.incomplete_scans.add(relative)
-                return None
-            with open(path, "rb") as handle:
-                return handle.read()
+            if not self.contains(path):
+                raise PathRefused("outside")
+            # linked lstats every actual component from the root rather than
+            # comparing spellings with recorded links: a case-insensitive
+            # filesystem lets docs/swapdir name the junction recorded as
+            # docs/SWAPDIR. safe_read is the last guard.
+            if self.linked(path):
+                raise PathRefused("link")
+            return safe_read(self.root, path, self.root_fd)
+        except PathRefused as refused:
+            self.incomplete_scans.add(relative)
+            # Silent only for what check_links reported: an entry swapped
+            # since then must not go unscanned without a finding.
+            if not self.reported_unreadable(relative):
+                if refused.kind == "irregular":
+                    self.error(path, "not a regular file; it is not read",
+                               rule="AAT-STRUCT-012")
+                else:
+                    self.error(path, "working copy is not read because the path "
+                               "goes through a link or leaves the root",
+                               rule="AAT-STRUCT-003")
+            return None
         except (FileNotFoundError, NotADirectoryError):
             return None  # absent working copy: a staged-only file is fine
         except OSError:
@@ -1993,6 +2212,14 @@ class Validator:
                        "working copy cannot be read (read: the file was not "
                        "scanned)", rule="AAT-STRUCT-003")
             return None
+
+    def reported_unreadable(self, relative):
+        """True when check_links reported the path or a directory above it.
+        Case is ignored, as a case-insensitive filesystem would."""
+        folded = relative.casefold()
+        bases = {base.casefold() for base in self.unwalked.union(self.links)}
+        return any(base == "." or folded == base or folded.startswith(base + "/")
+                   for base in bases)
 
     def check_secrets(self):
         """Scan the staged blob (git mode) and the working copy of every
@@ -2059,7 +2286,7 @@ class Validator:
 
     def scan_incomplete(self, relative):
         """True when a copy of the path may exist that was not scanned, so an
-        unused allowlist entry for it is not known to be stale."""
+        unused allowlist entry for it cannot be verified."""
         if relative in self.file_set.paths:
             return relative in self.incomplete_scans
         return any(base == "." or relative == base
@@ -2071,7 +2298,8 @@ class Validator:
         # would include) plus index paths the same layout selects (catches a
         # staged file that is missing on disk).
         selected = {p for p in publishable if is_distributable_path(p)}
-        for relative in sorted(selected | set(distributable_files(self.root, self.links))):
+        for relative in sorted(selected | set(distributable_files(
+                self.root, self.links, self.root_fd))):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:
                 self.error(
@@ -2105,9 +2333,14 @@ class Validator:
                 self.error(self.root / relative,
                            "allowlist entry has no reason (%s)" % label,
                            rule="AAT-STRUCT-098")
-            elif (key not in self.allowlist_used
-                  and "check_secrets" not in self.failed_checks
-                  and not self.scan_incomplete(relative)):
+            elif (key in self.allowlist_used
+                  or "check_secrets" in self.failed_checks):
+                continue
+            elif self.scan_incomplete(relative):
+                self.error(self.root / relative,
+                           "allowlist entry could not be verified (file not "
+                           "fully scanned): %s" % label, rule="AAT-STRUCT-006")
+            else:
                 self.error(self.root / relative,
                            "stale allowlist entry (%s); it suppresses nothing" % label,
                            rule="AAT-STRUCT-099")
@@ -2125,8 +2358,23 @@ class Validator:
             return None
 
     def run(self):
+        """Run every check with the root pinned as one directory descriptor
+        (where the platform supports it), which is closed at the end."""
+        try:
+            with _pinned_root(self.root) as self.root_fd:
+                return self._run_checks()
+        except OSError as exc:  # the root itself cannot be opened
+            self.file_set = FileSet("unknown", [], {}, (), ())
+            self.error(self.root, "directory cannot be opened (%s); the audit "
+                       "is incomplete" % exc.__class__.__name__,
+                       rule="AAT-STRUCT-004")
+            return self.errors
+        finally:
+            self.root_fd = None
+
+    def _run_checks(self):
         self.file_set = self._guarded("publishable_files", publishable_files,
-                                      self.root)
+                                      self.root, self.root_fd)
         if self.file_set is None:
             # Without a file set nothing can be audited, as with a git failure.
             self.file_set = FileSet("unknown", [], {}, (), ())

@@ -316,6 +316,20 @@ class FixtureBase(unittest.TestCase):
         self.git("init", "-q", "--object-format=sha1")
         self.git("add", "-A")
 
+    @contextlib.contextmanager
+    def refuse_open(self, name):
+        """Opening a file called name, by path or descriptor, is denied."""
+        def refusing(real):
+            def call(path, *args, **kwargs):
+                if os.path.basename(str(path)) == name:
+                    raise PermissionError(13, "Permission denied", str(path))
+                return real(path, *args, **kwargs)
+            return call
+
+        with mock.patch("builtins.open", refusing(open)), \
+                mock.patch.object(os, "open", refusing(os.open)):
+            yield
+
     def assert_rejected(self, fragment):
         errors = self.errors()
         self.assertTrue(
@@ -1007,20 +1021,25 @@ class BoundaryCase(FixtureBase):
         self.assert_rejected(".claude/skills/nested-skill/.git/escape: " + self.LINK_ERROR)
 
     def test_unlistable_skills_directory_is_an_error_not_a_traceback(self):
-        real = Path.iterdir
-        skills = self.fixture / ".claude" / "skills"
+        real = os.scandir
+        skills = os.stat(str(self.fixture / ".claude" / "skills"))
 
-        def fail(path):
-            if path == skills:
-                raise PermissionError(13, "Permission denied", str(path))
-            return real(path)
+        def fail(target):
+            if os.path.samestat(os.stat(target), skills):
+                raise PermissionError(13, "Permission denied", "skills")
+            return real(target)
 
-        with mock.patch.object(Path, "iterdir", fail):
-            errors = self.errors()
-            files = validate_toolkit.distributable_files(self.fixture)
-        self.assertTrue(any(".claude/skills: directory cannot be listed" in e
-                            for e in errors), errors)
-        self.assertIsInstance(files, list)
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            with self.subTest(by_fd=by_fd), \
+                    mock.patch.object(validate_toolkit, "FD_WALK", by_fd), \
+                    mock.patch.object(validate_toolkit.os, "scandir", fail):
+                errors = self.errors()
+                files = validate_toolkit.distributable_files(self.fixture)
+                # The walk gives a reason in parentheses; check_skills does not.
+                self.assertTrue(any(".claude/skills: directory cannot be listed; "
+                                    in e for e in errors), errors)
+                self.assertEqual(files, [AGENT,
+                                         "templates/consumer-claude-guidance.md"])
 
     AGENT = ".claude/agents/android-architect.md"
     INSTALLED = "android-select-architecture"
@@ -1160,11 +1179,17 @@ class BoundaryCase(FixtureBase):
         self.symlink("docs/swapdir", external.parent)
 
         opened = []
-        real_open = open
+        real_open, real_os_open = open, os.open
 
         def spy(file, *args, **kwargs):
             opened.append(str(file))
             return real_open(file, *args, **kwargs)
+
+        names = []  # each component, where files are opened by descriptor
+
+        def os_spy(path, *args, **kwargs):
+            names.append(os.path.basename(str(path)))
+            return real_os_open(path, *args, **kwargs)
 
         structural = []
         real_read = validate_toolkit.Validator.read
@@ -1174,8 +1199,10 @@ class BoundaryCase(FixtureBase):
             return real_read(validator, path)
 
         with mock.patch("builtins.open", spy), mock.patch.object(
-                validate_toolkit.Validator, "read", read_spy):
+                validate_toolkit.Validator, "read", read_spy), \
+                mock.patch.object(validate_toolkit.os, "open", os_spy):
             errors = self.errors()
+        self.assertFalse({"swapdir", "note.md"} & set(names), names)
         self.assertTrue(any("docs/swapdir: " + self.LINK_ERROR in e for e in errors),
                         errors)
         self.assertTrue(structural, "fixture precondition: Validator.read not called")
@@ -1765,6 +1792,10 @@ class BoundaryCase(FixtureBase):
         self.assertNotIn("locked-target", matching[0])
         self.assertNotIn(self._tmp.name, matching[0])
 
+    def test_markdown_link_below_a_regular_file_is_080(self):
+        self.write("docs/extra.md", "[x](status.md/x.md)\n")
+        self.assertEqual(self.rules_at("docs/extra.md"), [["AAT-STRUCT-080"]])
+
     def test_plain_directory_without_git_still_uses_tree_mode(self):
         self.assertFalse((self.fixture / ".git").exists())
         self.assertEqual(self.file_set().mode, "tree")
@@ -1797,14 +1828,7 @@ class BoundaryCase(FixtureBase):
     def test_unreadable_untracked_file_fails_with_redacted_diagnostic(self):
         self.git_init()
         self.write("notes.dat", "plain\n")
-        real_open = open
-
-        def refuse(path, *args, **kwargs):
-            if str(path).endswith("notes.dat"):
-                raise PermissionError(13, "Permission denied", str(path))
-            return real_open(path, *args, **kwargs)
-
-        with mock.patch.object(validate_toolkit, "open", refuse, create=True):
+        with self.refuse_open("notes.dat"):
             errors = self.errors()
         matching = [e for e in errors if e.startswith("[toolkit] notes.dat: ")]
         self.assertEqual(len(matching), 1, errors)
@@ -2137,7 +2161,8 @@ class BoundaryCase(FixtureBase):
         self.git_init()
         self.git("update-index", "--add", "--info-only", "--cacheinfo",
                  "100644,%s,docs/status.md" % ("1" * 40))
-        self.assertEqual(self.allowlist_rules("docs/status.md"), ["AAT-STRUCT-093"])
+        self.assertEqual(self.allowlist_rules("docs/status.md"),
+                         ["AAT-STRUCT-006", "AAT-STRUCT-093"])
         # Another, fully scanned path is still reported.
         self.assertEqual(self.allowlist_rules("docs/architecture.md"),
                          ["AAT-STRUCT-099"])
@@ -2153,24 +2178,56 @@ class BoundaryCase(FixtureBase):
         subprocess.run(["git", "-C", str(self.fixture), "update-index",
                         "--index-info"], input=records, check=True,
                        capture_output=True, text=True, env=git_env())
-        self.assertEqual(self.allowlist_rules("docs/status.md"), ["AAT-STRUCT-092"])
+        self.assertEqual(self.allowlist_rules("docs/status.md"),
+                         ["AAT-STRUCT-006", "AAT-STRUCT-092"])
 
     def test_allowlist_entry_is_not_stale_when_working_copy_unreadable(self):
-        real = open
-
-        def fail(path, *args, **kwargs):
-            if str(path).endswith("data.bin"):
-                raise PermissionError("denied")
-            return real(path, *args, **kwargs)
-
         self.write("docs/data.bin", "x\n")
-        with mock.patch("builtins.open", fail):
+        with self.refuse_open("data.bin"):
             self.assertEqual(self.allowlist_rules("docs/data.bin"),
-                             ["AAT-STRUCT-003"])
+                             ["AAT-STRUCT-003", "AAT-STRUCT-006"])
 
     def test_allowlist_entry_is_not_stale_when_no_copy_is_utf8(self):
         (self.fixture / "docs/data.bin").write_bytes(b"\xff\xfe")
-        self.assertEqual(self.allowlist_rules("docs/data.bin"), ["AAT-STRUCT-005"])
+        self.assertEqual(self.allowlist_rules("docs/data.bin"),
+                         ["AAT-STRUCT-005", "AAT-STRUCT-006"])
+
+    def test_unverifiable_allowlist_entry_cannot_exit_0(self):
+        (self.fixture / "docs/data.bin").write_bytes(b"\xff\xfe")
+        plain = self.run_cli()  # the warning alone stays a warning
+        self.assertEqual(plain.returncode, 0, plain.stdout)
+        self.assertIn("AAT-STRUCT-005", plain.stdout)
+        # The same CLI, in a process whose allowlist holds an unused entry.
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+                "import validate_toolkit as v; "
+                "v.BOUNDARY_ALLOWLIST['docs/data.bin', 'secret-github-token', "
+                "'0' * 12] = 'synthetic example'; "
+                "sys.exit(v.main(sys.argv[2:]))")
+        for extra in ([], ["--format", "json"]):
+            with self.subTest(extra=extra):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", code, str(SCRIPTS), "--root",
+                     str(self.fixture)] + extra,
+                    capture_output=True, text=True, env=git_env())
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("allowlist entry could not be verified (file not "
+                              "fully scanned)", result.stdout)
+                self.assertIn("AAT-STRUCT-006", result.stdout)
+                self.assertNotIn("AAT-STRUCT-099", result.stdout)
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_used_allowlist_entry_on_a_partly_scanned_path_is_not_reported(self):
+        token = "gh" + "p_" + "A1b2" * 9
+        self.git_init()
+        path = self.fixture / "docs/data.bin"
+        path.write_text("token " + token + "\n", encoding="utf-8")
+        self.git("add", "docs/data.bin")
+        path.write_bytes(b"\xff\xfe")
+        allow = {("docs/data.bin", "secret-github-token", fingerprint(token)):
+                 "synthetic example"}
+        errors, warnings = self.validate(allowlist=allow)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 1, warnings)
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_allowlist_entry_is_not_stale_when_one_copy_is_not_utf8(self):
@@ -2182,7 +2239,7 @@ class BoundaryCase(FixtureBase):
                 self.git("add", "docs/data.bin")
                 path.write_bytes(working)
                 self.assertEqual(self.allowlist_rules("docs/data.bin"),
-                                 ["AAT-STRUCT-005"])
+                                 ["AAT-STRUCT-005", "AAT-STRUCT-006"])
 
     @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
     def test_allowlist_entry_is_stale_when_working_copy_is_absent(self):
@@ -2195,6 +2252,7 @@ class BoundaryCase(FixtureBase):
         self.symlink("docs/status.md", self.outside("status.md"))
         rules = self.allowlist_rules("docs/status.md")
         self.assertIn("AAT-STRUCT-011", rules)
+        self.assertIn("AAT-STRUCT-006", rules)
         self.assertNotIn("AAT-STRUCT-099", rules)
 
     def test_allowlist_entry_without_reason_rejected(self):
@@ -3048,6 +3106,28 @@ class ContractCase(FixtureBase):
                 self.assertIn("'allowed-tools': unterminated inline list", message)
                 self.assertNotIn("Marker7Q", message)
 
+    def test_contract_yaml_nested_collections_in_agent_tools(self):
+        original = (self.fixture / AGENT).read_text(encoding="utf-8")
+        for field, rule in [
+                ("tools:\n  Read: Marker7Q", "AAT-STRUCT-023"),
+                ("tools:\n  - Read\n  Marker7Q:\n    - Glob", "AAT-STRUCT-023"),
+                ("tools: {Read: Marker7Q}", "AAT-STRUCT-023"),
+                ("tools: {Read: [Marker7Q", "AAT-STRUCT-023"),
+                ("tools: Read: Marker7Q", "AAT-STRUCT-021"),
+                ("tools: [[Marker7Q], Glob", "AAT-STRUCT-021"),
+                ("tools: [Read, {Glob: Marker7Q}", "AAT-STRUCT-021"),
+                ('tools:\n  - "Read" [Marker7Q]', "AAT-STRUCT-021"),
+                # Kept as text, so the item never passes for a tool name.
+                ("tools: [[Read], Glob]", "AAT-STRUCT-046"),
+                ("tools: [Read, {Glob: Marker7Q}]", "AAT-STRUCT-046"),
+                ("tools:\n  - [Read]", "AAT-STRUCT-046"),
+                ("tools:\n  - - Read", "AAT-STRUCT-046"),
+                ("tools:\n  - Read: Marker7Q", "AAT-STRUCT-046")]:
+            with self.subTest(field=field):
+                self.write(AGENT, original)
+                self.edit(AGENT, "tools: Read, Glob, Grep", field)
+                self.assertNotIn("Marker7Q", self.assert_finding(rule, AGENT))
+
     def test_contract_duplicate_component_ids(self):
         copy = ".claude/agents/second-agent.md"
         shutil.copy2(str(self.fixture / AGENT), str(self.fixture / copy))
@@ -3213,9 +3293,257 @@ class LinkAndRootCase(FixtureBase):
                 mock.patch.object(Path, "is_file", spy(Path.is_file)), \
                 mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
                 mock.patch.object(Path, "read_text", spy(Path.read_text)), \
-                mock.patch("builtins.open", spy(open)):
+                mock.patch("builtins.open", spy(open)), \
+                self.no_outside_open():
             yield
         self.assertEqual(touched, [])
+
+    @contextlib.contextmanager
+    def no_outside_open(self):
+        """Fail when os.open returns a descriptor of anything outside, however
+        it was named."""
+        real, opened = os.open, []
+
+        def opening(*args, **kwargs):
+            fd = real(*args, **kwargs)
+            opened.append(os.fstat(fd))
+            return fd
+
+        with mock.patch.object(validate_toolkit.os, "open", opening):
+            yield
+        # os.walk, not rglob: a caller may still be spying on Path methods.
+        outside = []
+        for current, _, names in os.walk(os.path.join(self._tmp.name, "outside")):
+            outside += [current] + [os.path.join(current, n) for n in names]
+        for path in outside:
+            info = os.lstat(path)
+            self.assertFalse([o for o in opened if os.path.samestat(o, info)],
+                             "opened %s" % os.path.basename(path))
+
+    def make_swapped(self):
+        """docs/swapped/victim.md, its twin outside and the swap actions."""
+        external = self.outside("swapped/victim.md")
+        self.token = "gh" + "p_" + "A1b2" * 9
+        external.write_text("%s\n%s\n[x](%s.md)\n" % (
+            self.MARKER, self.token, self.MARKER), encoding="utf-8")
+        self.symlink("probe", external)  # skips where links are unavailable
+        (self.fixture / "probe").unlink()
+        self.write("docs/swapped/victim.md", "inside\n")
+        directory = self.fixture / "docs" / "swapped"
+        victim = directory / "victim.md"
+
+        def swap_file():
+            victim.unlink()
+            os.symlink(str(external), str(victim))
+
+        def swap_ancestor():
+            directory.rename(Path(self._tmp.name) / "moved")
+            os.symlink(str(external.parent), str(directory))
+
+        return swap_file, swap_ancestor
+
+    @contextlib.contextmanager
+    def swap_at_open(self, trigger, swap, count=1):
+        """Call swap just before the count-th open of trigger. Descriptors
+        that are opened meanwhile must be closed."""
+        real_open, real_close = os.open, os.close
+        calls, live, swapping = [], set(), []
+
+        def opening(path, *args, **kwargs):
+            if path == trigger and not swapping:
+                calls.append(path)
+                if len(calls) == count:
+                    swapping.append(True)
+                    swap()
+            fd = real_open(path, *args, **kwargs)
+            live.add(fd)
+            return fd
+
+        def closing(fd):
+            live.discard(fd)
+            real_close(fd)
+
+        with mock.patch.object(validate_toolkit.os, "open", opening), \
+                mock.patch.object(validate_toolkit.os, "close", closing):
+            yield
+        self.assertTrue(swapping, "fixture precondition: swap not reached")
+        self.assertEqual(live, set())
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative open here")
+    def test_file_or_ancestor_swapped_for_a_link_before_open_is_not_read(self):
+        relative = "docs/swapped/victim.md"
+        for action, trigger, inside in (
+                (0, "victim.md", False),   # the file itself
+                (1, "swapped", False),     # an ancestor, before its own open
+                (1, "victim.md", True)):   # an ancestor that is already open
+            for method in ("read", "read_working_copy"):
+                with self.subTest(action=action, trigger=trigger, method=method):
+                    self.tearDown()
+                    self.setUp()
+                    swap = self.make_swapped()[action]
+                    validator = validate_toolkit.Validator(self.fixture)
+                    path = relative if method == "read_working_copy" \
+                        else validator.root / relative
+                    with self.no_outside_stat(), self.swap_at_open(trigger, swap):
+                        data = getattr(validator, method)(path)
+                    if inside:
+                        self.assertIn(data, ("inside\n", b"inside\n"))
+                        self.assertEqual(validator.diagnostics, [])
+                        continue
+                    self.assertIsNone(data)
+                    self.assertEqual([(d["ruleId"], d["path"])
+                                      for d in validator.diagnostics],
+                                     [("AAT-STRUCT-003", relative)])
+                    if method == "read_working_copy":
+                        self.assertIn(relative, validator.incomplete_scans)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative open here")
+    def test_swapped_file_content_never_reaches_the_output(self):
+        for action, trigger in ((0, "victim.md"), (1, "swapped")):
+            # Opens of victim.md: check_markdown, then check_secrets.
+            for count in (1, 2, 3):
+                if (trigger, count) == ("victim.md", 3):
+                    continue
+                with self.subTest(trigger=trigger, count=count):
+                    self.tearDown()
+                    self.setUp()
+                    swap = self.make_swapped()[action]
+                    with self.no_outside_open(), \
+                            self.swap_at_open(trigger, swap, count):
+                        _, out, err = self.run_main("--root", str(self.fixture),
+                                                    "--format", "json")
+                    for text in (self.MARKER, self.token, fingerprint(self.token),
+                                 fingerprint(self.MARKER + ".md"), "Traceback",
+                                 "AAT-STRUCT-001"):
+                        self.assertNotIn(text, out + err)
+                    self.assertFalse(json.loads(out)["ok"], out)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative open here")
+    def test_file_swapped_for_a_pipe_before_open_is_irregular(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("named pipes are not supported here")
+        self.write("docs/victim.md", "x\n")
+        path = self.fixture / "docs" / "victim.md"
+
+        def swap():
+            path.unlink()
+            os.mkfifo(str(path))
+
+        validator = validate_toolkit.Validator(self.fixture)
+        with self.swap_at_open("victim.md", swap):  # would hang when blocking
+            self.assertIsNone(validator.read(validator.root / "docs" / "victim.md"))
+        self.assertEqual([d["ruleId"] for d in validator.diagnostics],
+                         ["AAT-STRUCT-012"])
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_nested_walk_with_a_swapped_ancestor_lists_nothing_outside(self):
+        for trigger, inside in (("mid", False), ("start", True)):
+            for listing in ("walk", "directories"):
+                with self.subTest(trigger=trigger, listing=listing):
+                    self.tearDown()
+                    self.setUp()
+                    external = self.outside("mid/start/%s/x.md" % self.MARKER)
+                    external.write_text("x\n", encoding="utf-8")
+                    self.symlink("probe", external)
+                    (self.fixture / "probe").unlink()
+                    self.write("docs/mid/start/inner/x.md", "x\n")
+                    mid = self.fixture / "docs" / "mid"
+
+                    def swap():
+                        mid.rename(Path(self._tmp.name) / "moved")
+                        os.symlink(str(external.parents[2]), str(mid))
+
+                    found = []
+                    with self.no_outside_open(), self.swap_at_open(trigger, swap):
+                        if listing == "walk":
+                            found, links = validate_toolkit._lexical_walk(
+                                self.fixture, start="docs/mid/start")
+                            self.assertEqual(links, [] if inside else ["."])
+                        elif inside:
+                            found = validate_toolkit.list_directories(
+                                self.fixture, "docs/mid/start")
+                        else:
+                            with self.assertRaises(validate_toolkit.PathRefused):
+                                validate_toolkit.list_directories(
+                                    self.fixture, "docs/mid/start")
+                    # A directory that was already open is still the real one.
+                    expected = ["inner/x.md"] if listing == "walk" else ["inner"]
+                    self.assertEqual(found, expected if inside else [])
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_run_uses_one_pinned_root_and_closes_it(self):
+        real_open, by_path = os.open, []
+
+        def opening(path, *args, **kwargs):
+            if kwargs.get("dir_fd") is None:
+                by_path.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        validator = validate_toolkit.Validator(self.fixture)
+        with scrubbed_git_environ(), \
+                mock.patch.object(validate_toolkit.os, "open", opening):
+            self.assertEqual(validator.run(), [])
+        self.assertEqual(by_path, [str(validator.root)])
+        self.assertIsNone(validator.root_fd)
+
+    @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
+    def test_root_swapped_for_a_link_is_not_audited(self):
+        validator = validate_toolkit.Validator(self.fixture)
+        target = self.outside("root")
+        self.fixture.rename(target)
+        self.symlink("", target)
+        with scrubbed_git_environ():
+            validator.run()
+        self.assertEqual([(d["ruleId"], d["path"]) for d in validator.diagnostics],
+                         [("AAT-STRUCT-004", ".")])
+        self.assertEqual(validator.file_set.mode, "unknown")
+
+    def test_path_outside_the_root_is_never_accessed(self):
+        external = self.outside("outside.md")
+        external.write_text(self.MARKER + "\n", encoding="utf-8")
+        validator = validate_toolkit.Validator(self.fixture)
+        upward = validator.root / ".." / "outside" / "outside.md"
+        nested = validator.root / "docs" / ".." / ".." / "outside" / "outside.md"
+        calls = []
+
+        def spy(name, real):
+            def record(*args, **kwargs):
+                calls.append((name, args))
+                return real(*args, **kwargs)
+            return record
+
+        with contextlib.ExitStack() as stack:
+            for owner, name in ((os, "stat"), (os, "lstat"), (os, "open"),
+                                (os, "scandir"), (os.path, "islink")):
+                stack.enter_context(mock.patch.object(
+                    owner, name, spy(name, getattr(owner, name))))
+            stack.enter_context(mock.patch("builtins.open", spy("open", open)))
+            for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+                with mock.patch.object(validate_toolkit, "FD_WALK", by_fd):
+                    for path in (external, upward, nested):
+                        self.assertIsNone(validator.read(path))
+                        self.assertTrue(validator.linked(path))
+                        self.assertFalse(validator.contains(path))
+                        self.assertEqual(validator.lexical_walk(path), ([], []))
+                        with self.assertRaises(validate_toolkit.PathRefused) as caught:
+                            validate_toolkit.safe_read(validator.root, path)
+                        self.assertEqual(caught.exception.kind, "outside")
+                        with self.assertRaises(ValueError):
+                            validate_toolkit._any_link(validator.root, path)
+                    for relative in ("../outside/outside.md",
+                                     "docs/../../outside/outside.md"):
+                        self.assertIsNone(validator.read_working_copy(relative))
+        self.assertEqual(calls, [])
+        self.assertEqual({(d["ruleId"], d["path"]) for d in validator.diagnostics},
+                         {("AAT-STRUCT-003", ".")})
+        self.assertNotIn(self.MARKER, json.dumps(validator.diagnostics))
+        self.assertNotIn("outside.md", json.dumps(validator.diagnostics))
+
+    def test_read_translates_line_endings(self):
+        (self.fixture / "docs" / "crlf.md").write_bytes(b"a\r\nb\rc\n")
+        validator = validate_toolkit.Validator(self.fixture)
+        self.assertEqual(validator.read(validator.root / "docs" / "crlf.md"),
+                         "a\nb\nc\n")
 
     def replace_with_link(self, relative, dangling):
         target = self.outside("target")
@@ -3674,6 +4002,24 @@ class RuleRegistryCase(unittest.TestCase):
                 self.assertEqual(len(values), 1)
                 self.assertIsInstance(values[0], ast.Constant)
                 self.assertIn(values[0].value, validate_toolkit.RULES)
+
+    def test_rule_registry_severity_matches_the_call_site(self):
+        text = (ROOT / "docs" / "validator-rules.md").read_text(encoding="utf-8")
+        documented = dict(re.findall(r"^\| (AAT-STRUCT-\d+) \| (\w+) \|", text,
+                                     re.MULTILINE))
+        severities = {"error": "error", "warn": "warning"}
+        for call in self.reports():
+            with self.subTest(line=call.lineno):
+                method = call.func.attr
+                rule = next(k.value.value for k in call.keywords if k.arg == "rule")
+                validator = validate_toolkit.Validator(ROOT)
+                getattr(validator, method)(validator.root, "message", rule=rule)
+                self.assertEqual([(d["ruleId"], d["severity"])
+                                  for d in validator.diagnostics],
+                                 [(rule, severities[method])])
+                self.assertEqual((len(validator.errors), len(validator.warnings)),
+                                 (1, 0) if method == "error" else (0, 1))
+                self.assertEqual(documented[rule], severities[method])
 
     def test_rule_registry_ids_are_all_used(self):
         used = {k.value.value for call in self.reports() for k in call.keywords
