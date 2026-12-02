@@ -139,6 +139,7 @@ What this cannot check:
 from __future__ import annotations
 
 import argparse
+import errno
 import functools
 import hashlib
 import json
@@ -571,6 +572,20 @@ def is_link_or_junction(path):
     return bool(attributes & FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+# True where a directory can be opened relative to its parent's descriptor
+# without following a link (POSIX). False on Windows.
+FD_WALK = (os.scandir in os.supports_fd
+           and os.open in os.supports_dir_fd
+           and os.stat in os.supports_dir_fd
+           and os.stat in os.supports_follow_symlinks
+           and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"))
+DIRECTORY_OPEN_FLAGS = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0))
+# EMLINK is what FreeBSD gives for O_NOFOLLOW on a link.
+NOT_A_DIRECTORY_ERRNOS = {errno.ELOOP, errno.ENOTDIR, errno.EMLINK}
+
+
 def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     """Return (files, links): sorted POSIX paths relative to base. Every name
     is tested for being a symbolic link before anything else; links are
@@ -583,47 +598,50 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
     cannot be listed (kind "unlistable") and every entry that is neither a
     regular file nor a directory (kind "irregular"); messages never hold an
     absolute path. Names in top_exclude are skipped only directly under
-    base."""
+    base. Where FD_WALK is true each directory is opened relative to its open
+    parent without following a link, so a directory that is swapped for a link
+    after it was classified is reported like any other link."""
     base = str(base)
     files, links = [], []
 
-    def relative_to_base(path):
-        relative = os.path.relpath(str(path), base)
-        return "." if relative == os.curdir else relative.replace(os.sep, "/")
-
-    def on_error(exc):
+    def on_error(prefix, exc):
         if problems is not None:
             reason = exc.__class__.__name__
             if exc.strerror:
                 reason += ": " + exc.strerror
-            problems.append((relative_to_base(exc.filename or base),
+            problems.append((prefix.rstrip("/") or ".",
                              "directory cannot be listed (%s); the audit is "
                              "incomplete" % reason, "unlistable"))
 
-    def classify(entry):
-        """(is a link, is a directory). os.walk would stat a link's target
-        here; these calls never do."""
-        try:
-            link = entry.is_symlink() or is_link_or_junction(entry.path)
-            return link, not link and entry.is_dir(follow_symlinks=False)
-        except OSError:
-            return False, False  # reported below as irregular
+    def irregular(relative):
+        if problems is not None:
+            problems.append((relative,
+                             "not a regular file (pipe, socket, device "
+                             "or unreadable entry); it is not read",
+                             "irregular"))
 
-    pending = [base]
-    while pending:
-        current = pending.pop()
+    def scan(target, prefix):
+        """Record the entries of target, an open directory descriptor or a
+        path, and return the sorted names of the directories to descend."""
+        by_fd = isinstance(target, int)
         try:
-            with os.scandir(current) as listing:
+            with os.scandir(target) as listing:
                 entries = list(listing)
         except OSError as exc:
-            on_error(exc)
-            continue
-        relative = os.path.relpath(current, base)
-        prefix = "" if relative == os.curdir else relative.replace(os.sep, "/") + "/"
+            on_error(prefix, exc)
+            return []
         kept = []
         for entry in entries:
             name = entry.name
-            link, directory = classify(entry)
+            # os.walk would stat a link's target here; these calls never do.
+            # With a descriptor, entry.path is only a name, and the platform
+            # has no junctions.
+            try:
+                link = entry.is_symlink() or (
+                    not by_fd and is_link_or_junction(entry.path))
+                directory = not link and entry.is_dir(follow_symlinks=False)
+            except OSError:
+                link = directory = False  # reported below as irregular
             if link:
                 links.append(prefix + name)
             elif directory:
@@ -632,18 +650,72 @@ def _lexical_walk(base, exclude=(), prune=(), problems=None, top_exclude=()):
                     kept.append(name)
             elif name not in exclude:
                 try:
-                    regular = stat.S_ISREG(os.lstat(entry.path).st_mode)
+                    info = (os.stat(name, dir_fd=target, follow_symlinks=False)
+                            if by_fd else os.lstat(entry.path))
+                    regular = stat.S_ISREG(info.st_mode)
                 except OSError:
                     regular = False
                 if regular:
                     files.append(prefix + name)
-                elif problems is not None:
-                    problems.append((prefix + name,
-                                     "not a regular file (pipe, socket, device "
-                                     "or unreadable entry); it is not read",
-                                     "irregular"))
-        pending += [os.path.join(current, name)
-                    for name in sorted(kept, reverse=True)]
+                else:
+                    irregular(prefix + name)
+        return sorted(kept)
+
+    def open_directory(name, parent_fd, prefix):
+        """Descriptor of the directory, or None after reporting why not."""
+        try:
+            return os.open(name, DIRECTORY_OPEN_FLAGS, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno not in NOT_A_DIRECTORY_ERRNOS:
+                on_error(prefix, exc)
+                return None
+        # It was swapped after classification. The errno for a link differs
+        # between systems, so ask what is there now.
+        relative = prefix.rstrip("/") or "."
+        try:
+            info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            link = stat.S_ISLNK(info.st_mode)
+        except OSError:
+            link = False
+        if link:
+            links.append(relative)
+        else:
+            irregular(relative)
+        return None
+
+    if FD_WALK:
+        # (descriptor, prefix, iterator of child names) for each directory on
+        # the way down; a parent stays open until its children are done.
+        stack = []
+
+        def enter(name, parent_fd, prefix):
+            fd = open_directory(name, parent_fd, prefix)
+            if fd is not None:
+                children = []
+                stack.append((fd, prefix, children))
+                children.extend(reversed(scan(fd, prefix)))
+
+        try:
+            enter(base, None, "")
+            while stack:
+                fd, prefix, children = stack[-1]
+                if children:
+                    name = children.pop()
+                    enter(name, fd, prefix + name + "/")
+                else:
+                    stack.pop()
+                    os.close(fd)
+        finally:
+            for fd, _, _ in stack:
+                os.close(fd)
+    else:
+        # No descriptor support (Windows): walk by path. A directory swapped
+        # between its classification and its listing is not detected here.
+        pending = [(base, "")]
+        while pending:
+            current, prefix = pending.pop()
+            pending += [(os.path.join(current, name), prefix + name + "/")
+                        for name in reversed(scan(current, prefix))]
     return sorted(files), sorted(links)
 
 
@@ -1967,6 +2039,36 @@ def validate_diagnostics(root, allowlist=None):
     return sorted_diagnostics(validator.diagnostics), validator.file_set.mode
 
 
+# C0 controls, DEL, C1 controls and the Unicode line and paragraph separators:
+# everything that could break a finding over several lines, and more.
+CONTROL_RE = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")
+CONTROL_NAMES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+SURROGATE_RE = re.compile("[\\ud800-\\udfff]")
+
+
+def _escape_controls(text):
+    """text with control characters and line breaks shown as escapes, so a
+    finding is one line of text output."""
+    def escape(match):
+        char = match.group(0)
+        code = ord(char)
+        return CONTROL_NAMES.get(
+            char, "\\x%02x" % code if code < 0x100 else "\\u%04x" % code)
+    return CONTROL_RE.sub(escape, text)
+
+
+def _escape_surrogates(text):
+    """text with each lone surrogate replaced by literal text, because strict
+    JSON decoders reject it: \\xNN for an undecodable file name byte (U+DC80 to
+    U+DCFF), \\uXXXX for any other."""
+    def escape(match):
+        code = ord(match.group(0))
+        if 0xdc80 <= code <= 0xdcff:
+            return "\\x%02x" % (code - 0xdc00)
+        return "\\u%04x" % code
+    return SURROGATE_RE.sub(escape, text)
+
+
 def _print_line(text):
     """Print text, escaping characters that stdout cannot encode (a file name
     may hold undecodable bytes) instead of raising."""
@@ -2011,15 +2113,18 @@ def main(argv=None):
             "ok": not errors,
             "fileSet": mode,
             "summary": {"errors": len(errors), "warnings": len(warnings)},
-            "diagnostics": sorted_diagnostics(validator.diagnostics),
+            # Escaped before sorting, so the printed paths are in order.
+            "diagnostics": sorted_diagnostics(
+                {key: _escape_surrogates(value) for key, value in found.items()}
+                for found in validator.diagnostics),
         }, indent=2, sort_keys=True, ensure_ascii=True))
         return 1 if errors else 0
     for severity, label in (("warning", "WARN "), ("error", "ERROR")):
         for found in validator.diagnostics:
             if found["severity"] == severity:
                 _print_line("%s [%s] %s: %s [%s]" % (
-                    label, found["source"], found["path"], found["message"],
-                    found["ruleId"]))
+                    label, found["source"], _escape_controls(found["path"]),
+                    _escape_controls(found["message"]), found["ruleId"]))
     if errors:
         print("FAILED: %d structural error(s), %d warning(s), file set: %s"
               % (len(errors), len(warnings), mode))
