@@ -630,9 +630,9 @@ class FixtureCase(FixtureBase):
         self.assertEqual(self.errors(), [])
 
     def test_agent_tool_exception_with_reason_accepted(self):
-        self.edit(AGENT, "tools: Read, Glob, Grep", "tools: Read, Glob, Grep, Bash")
+        self.edit(AGENT, "tools: Read, Glob, Grep", "tools: Read, Glob, Grep, ExampleTool")
         with mock.patch.dict(validate_toolkit.AGENT_TOOL_EXCEPTIONS,
-                             {"android-architect": {"Bash": "test reason"}}):
+                             {"android-architect": {"ExampleTool": "test reason"}}):
             self.assertEqual(self.errors(), [])
 
     def test_agent_tool_exception_without_reason_rejected(self):
