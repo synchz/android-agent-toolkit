@@ -95,7 +95,8 @@ Subprocesses:
 
 Links and the root:
 
-- The root is resolved once. The paths below are judged against that result.
+- A run resolves the root once, unless it holds no root descriptor (see below).
+  The paths below are judged against that result.
 - `_lexical_walk` classifies entries with `is_symlink`,
   `is_dir(follow_symlinks=False)` and a stat that does not follow links, plus a
   junction check in the path-based walk. A link is listed, not descended. An
@@ -105,6 +106,18 @@ Links and the root:
   `O_DIRECTORY` (POSIX), `run` opens the resolved root once and holds that
   descriptor. This is the only open by pathname. It refuses a root whose last
   component is a link. The directories above the root are trusted.
+- While that descriptor is held, `publishable_files` and `distributable_files`
+  do not resolve the root again. The device and inode of the root path, without
+  following a link, are compared with the descriptor before each top level check
+  and after the last one, and before and after git lists the files or reads the
+  staged objects. On a difference the run gives `AAT-STRUCT-004` at `.` and no
+  further check runs. Git is still given the root by path, so a root that is
+  replaced and put back between two comparisons is not detected. Without a
+  descriptor, both functions resolve the root again and nothing is compared.
+- `list_directories` and `_lexical_walk` refuse a start path that is absolute or
+  holds a `..`, `.` or empty component or a null character. This is on every
+  platform and before any access. A start path that goes through a link is not
+  listed, also in the path-based walk.
 - On such a platform every walk and every listing of the skills directory,
   including those that start below the root, reaches its starting directory
   from the root descriptor, one component at a time with `O_NOFOLLOW`, and each
@@ -137,7 +150,8 @@ Links and the root:
   directly). `read` and `read_working_copy` call it again before
   they open a file.
 - `check_links` reports every link that the walk or the index shows with
-  `AAT-STRUCT-011`.
+  `AAT-STRUCT-011`. In tree mode this includes a link that only the first walk,
+  the one that lists the files, met. It is not followed later in the run.
 - A `.git` entry that is a link is refused before git is run.
 - These checks cover the validator's own file access. Git is a separate program
   and can read its own configuration, and the repository of a linked work tree,
