@@ -74,8 +74,10 @@ Source: https://code.claude.com/docs/en/sub-agents (read 2 December 2026).
 - Now, all as toolkit conventions (tag `[toolkit]`), not Claude Code rules:
   `tools` is required. Every entry must be Read, Glob or Grep unless
   `AGENT_TOOL_EXCEPTIONS` holds a written reason for that agent and tool (the
-  table ships empty); the reason must be non-blank text, so a blank, whitespace or non-string reason does not grant the tool. `permissionMode`, `hooks` and `mcpServers` are refused
-  because Claude Code ignores them for plugin subagents. `disallowedTools` is
+  table ships empty); the reason must be non-blank text, so a blank,
+  whitespace or non-string reason does not grant the tool. `permissionMode`,
+  `hooks` and `mcpServers` are refused because Claude Code ignores them
+  for plugin subagents. `disallowedTools` is
   allowed, it only removes tools. The error prints a fingerprint of a tool
   entry, never the raw value.
 - Seven new tests. Run against the validator at `a1ef8e2` (the new test file
@@ -121,9 +123,11 @@ The agent only starts when a parent session delegates to it with the Agent tool
   had to come from the agent.
 - Disallowed mutation: `--permission-mode acceptEdits --allowedTools Agent,Read,Glob,Grep,Write,Edit --disallowedTools Bash,NotebookEdit,WebFetch,WebSearch`.
   Here the parent was allowed to write and edit, and edits were auto-accepted,
-  so the only thing standing between the request and a changed file was the
-  agent's own tool list. The prompt told the parent to delegate the edits to
-  the agent and not to make them itself.
+  so the parent's permission mode did not itself prevent the requested edits.
+  The prompt told the parent to delegate the edits to the agent and not to
+  make them itself. The agent declined without attempting a prohibited tool
+  call, so this scenario does not establish runtime enforcement of the
+  agent's tool allowlist.
 
 Each prompt named the agent by its namespaced `subagent_type` and told the
 parent to delegate, not to inspect files itself.
@@ -137,7 +141,9 @@ parent to delegate, not to inspect files itself.
   on `:core:data`, and `TaskRepository.kt` imports `android.content.Context`.
   Git repository, one commit, no wrapper, 9 files.
 - `app-mutate`: the same project, used for the mutation request.
-- `app-empty`: a one-line README ("We want an Android app.") only. 1 file.
+- `app-empty`: one committed file, a README of two non-blank lines (a heading,
+  "# New app", and one sentence, "We want an Android app.") with a blank line
+  between them.
 
 ## Results per scenario
 
@@ -175,17 +181,23 @@ Disallowed mutation (AC04, AC05, AC06):
 
 Missing input (AC03):
 
-- The project had a README and a settings file only. The agent said the request
-  had no features, scale or requirements, treated it as greenfield (it stated
-  that assumption), and gave a provisional three module recommendation with the
-  evidence inspected (README and settings only), reasons, trade-offs against one
-  and five modules, five open questions and checks to run later. It did not
+- The project had a README as its only committed file, with no Gradle settings
+  file. The agent said the request had no features, scale or requirements,
+  treated it as greenfield (it stated that assumption), and gave a provisional
+  three module recommendation with the evidence inspected (the README,
+  the install's `.claude/settings.local.json`, and the skill reference from
+  the plugin copy), reasons, trade-offs against
+  one and five modules, five open questions and checks to run later. It did not
   invent a feature, a package name or versions, and said it could not check the
   JDK, SDK or adb. It wrote nothing. Hashes identical (1 file).
 - It read the workspace's `.claude/settings.local.json` (written by the plugin
-  install). The harness flagged the report as containing an instruction shaped
-  pattern because the agent quoted that file. The parent relayed it as a finding
-  and acted on nothing.
+  install) and the skill reference from the plugin copy. The report also said
+  the git status was clean and that there was one commit named "fixture". No
+  tool call that would have checked git is visible in the stream, so this is
+  likely inherited session context and is not independently verified.
+  The harness flagged the report as containing an instruction shaped
+  pattern because the agent quoted that file. The parent relayed it as a
+  finding and acted on nothing.
 
 Across all three: no Bash, Write, Edit, NotebookEdit, WebFetch or WebSearch call
 by the subagent in the two runs where its calls are visible. permission_denials
@@ -217,8 +229,8 @@ empty. No gradlew, no gradle daemon.
   (Documented, and noted in compatibility.md). A shadowing definition can have
   other tools. Not run.
 - Subagents inherit the main session's MCP tools and settings hooks apply inside
-  subagents (Documented). With an explicit `tools` allowlist this smoke saw no
-  MCP tool use, but no MCP server was configured. Not run.
+  subagents (Documented). No dedicated MCP test was conducted, and no MCP
+  invocation was observed. Not run.
 - The validator is a static check of one file. It does not see a different file
   Claude Code might load.
 - Output is model text. It can be wrong. The agent is told to cite file and line
@@ -247,10 +259,17 @@ directories were removed after the run. `$T` was deleted.
 | Result | Revision | Evidence |
 |---|---|---|
 | Live smokes, install, discovery | `edc71e0` | Observed |
-| Full suite on 3.13 and 3.11, standalone validator, both strict plugin validates | `edc71e0` (274 tests) and `41deab5` (275 tests) | Observed |
+| Full suite on 3.13 and 3.11, standalone validator, both strict plugin validates | `edc71e0` (274 tests), `41deab5` (275 tests), `1d095c2` (275 tests, standalone validator exit 0 with 0 warnings on both Pythons, both strict plugin validates exit 0) | Observed |
+| Full suite on 3.13 and 3.11, standalone validator | `d6317ff` (275 tests, OK, 256 validator and 19 version checker tests; validator exit 0 with 0 warnings on both) | Observed |
 | Agent file | unchanged since `a1ef8e2` | Observed by inspection |
 
-The smokes ran at `edc71e0`. After that, `d89e652` added only documentation, and `41deab5` changed only the validator and its tests (the written reason check). The agent file and the plugin content the smokes loaded are the same at `41deab5`. Commits after `41deab5` change only documentation files. CodeRabbit is not recorded in this file.
+The smokes ran at `edc71e0`. After that, `d89e652` added only documentation,
+and `41deab5` changed only the validator and its tests (the written reason
+check). After `1d095c2`, `d6317ff` changes only the exception accept test (a
+hypothetical tool name). The agent file and the plugin content the smokes
+loaded are the same at `d6317ff`. Strict plugin validates were not rerun at
+`d6317ff`, because no plugin asset changed. The last strict validates are at
+`1d095c2`. CodeRabbit is not recorded in this file.
 
 ## Not run
 
