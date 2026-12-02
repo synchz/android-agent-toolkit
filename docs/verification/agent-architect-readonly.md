@@ -74,7 +74,7 @@ Source: https://code.claude.com/docs/en/sub-agents (read 2 December 2026).
 - Now, all as toolkit conventions (tag `[toolkit]`), not Claude Code rules:
   `tools` is required. Every entry must be Read, Glob or Grep unless
   `AGENT_TOOL_EXCEPTIONS` holds a written reason for that agent and tool (the
-  table ships empty). `permissionMode`, `hooks` and `mcpServers` are refused
+  table ships empty); the reason must be non-blank text, so a blank, whitespace or non-string reason does not grant the tool. `permissionMode`, `hooks` and `mcpServers` are refused
   because Claude Code ignores them for plugin subagents. `disallowedTools` is
   allowed, it only removes tools. The error prints a fingerprint of a tool
   entry, never the raw value.
@@ -84,12 +84,14 @@ Source: https://code.claude.com/docs/en/sub-agents (read 2 December 2026).
   errors because `AGENT_TOOL_EXCEPTIONS` does not exist there). The other 2,
   `test_agent_disallowed_tools_accepted` and `test_real_agent_is_read_only`,
   pass on both because they check that valid input stays accepted.
+- An eighth test, `test_agent_tool_exception_without_reason_rejected`, was added in `41deab5` after a review of `d89e652` noticed that a blank reason still granted the tool. It fails against the validator at `d89e652` (4 failures, one per blank or non-string reason) and passes at `41deab5`.
 - Observed at `edc71e0`: Python 3.13.5 and 3.11.18 each ran 274 tests, OK (255
   validator tests, 19 version checker tests; the base had 248 validator
   tests). The standalone validator exits 0 with 0 warnings on both. The four
   "FAILED: 1 structural error(s)" lines per interpreter come from existing
   BoundaryCase tests that run the validator on broken temporary trees. Those
   tests pass.
+- Observed at `41deab5`: Python 3.13.5 and 3.11.18 each ran 275 tests, OK (256 validator tests, 19 version checker tests). The standalone validator exits 0 with 0 warnings on both. `claude plugin validate . --strict` and `claude plugin validate .claude-plugin/plugin.json --strict` both exit 0 with the known ICON_MISSING warning. The same suite and validates also passed at `d89e652` (274 tests) and at `edc71e0`.
 - Observed at `edc71e0`: `claude plugin validate . --strict` and
   `claude plugin validate .claude-plugin/plugin.json --strict` both exit 0
   ("Validation passed"), each with the known ICON_MISSING warning.
@@ -239,11 +241,10 @@ directories were removed after the run. `$T` was deleted.
 | Result | Revision | Evidence |
 |---|---|---|
 | Live smokes, install, discovery | `edc71e0` | Observed |
-| Full suite on 3.13 and 3.11, standalone validator, both strict plugin validates | `edc71e0` | Observed |
+| Full suite on 3.13 and 3.11, standalone validator, both strict plugin validates | `edc71e0` (274 tests) and `41deab5` (275 tests) | Observed |
 | Agent file | unchanged since `a1ef8e2` | Observed by inspection |
 
-Later commits to this record change only documentation files. The agent, the
-validator and the tests are the same as at `edc71e0`.
+The smokes ran at `edc71e0`. After that, `d89e652` added only documentation, and `41deab5` changed only the validator and its tests (the written reason check). The agent file and the plugin content the smokes loaded are the same at `41deab5`. Commits after `41deab5` change only documentation files. CodeRabbit is not recorded in this file.
 
 ## Not run
 
