@@ -8,7 +8,7 @@ Last updated: 2 December 2026
 
 | Asset | Structurally valid | Exercised in Claude | Verified in Android |
 |---|---|---|---|
-| `android-select-architecture` skill | Yes | No | No |
+| `android-select-architecture` skill | Yes | Invoked through the local plugin in three temporary workspaces, stopped at the decision; see [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md) | No |
 | `android-architect` agent | Yes | No | No |
 | Manual installation steps | Not applicable | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary) | Not applicable | Not applicable |
@@ -19,8 +19,11 @@ Last updated: 2 December 2026
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
   nothing about whether the instructions work.
 - **Exercised in Claude** means a real Claude Code session listed and invoked
-  the asset. Two attempts, one in each verification pass, could not run
-  because the command-line sign-in had expired. This is still pending.
+  the asset. Two earlier attempts, one in each verification pass, could not
+  run because the command-line sign-in had expired. The skill was invoked on
+  2 December 2026 (see
+  [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md)).
+  The agent has not been invoked.
 - **Verified in Android** means a consumer project produced with the asset
   built and ran with recorded results. No consumer project exists yet.
 
