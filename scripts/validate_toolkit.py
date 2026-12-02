@@ -424,9 +424,33 @@ def _split_flow_items(inner):
         start = comma + 1
 
 
+def _without_flow_comment(raw):
+    """raw, an inline list, without its trailing comment. Only a '#' outside
+    quotes starts one. Returns raw unchanged when a list item's quote is not
+    closed, which _list_item reports, and "" when a nested one is not."""
+    before = position = 0  # before: index of the last non-blank character
+    while position + 1 < len(raw):
+        position += 1
+        char = raw[position]
+        if char.isspace():
+            continue
+        blank = raw[position - 1].isspace()
+        opener = raw[before] in "[{,"
+        if char == "#" and (blank or opener):
+            return raw[:position].rstrip()
+        if char in "\"'" and (opener or (blank and raw[before] == ":")):
+            quoted = QUOTED_SCALAR_RE.match(raw, position)
+            if not quoted:
+                return raw if before == 0 or raw[before] == "," else ""
+            position = quoted.end() - 1
+        before = position
+    return raw
+
+
 def _list_item(text, label, number):
     """The value of a list item on file line number. An item that opens with a
-    quote must close it, with no other text behind it."""
+    quote must close it, with no other text behind it. A comment behind it is
+    dropped; a mapping is kept whole, so it never passes for its key."""
     text = text.strip()
     if text[:1] in ("'", '"'):
         quoted = QUOTED_SCALAR_RE.match(text)
@@ -434,6 +458,8 @@ def _list_item(text, label, number):
             raise FrontmatterError(
                 "%s: line %d: quoted list item is not closed or has text after "
                 "its closing quote" % (label, number))
+        if not text[quoted.end():].lstrip().startswith(":"):
+            return quoted.group(0)[1:-1]
     return _unquote(text)
 
 
@@ -516,9 +542,10 @@ def parse_simple_yaml(lines):
                     "%s: nested mappings are not supported by this validator" % label,
                     TOOLKIT, kind="unsupported")
         elif raw.startswith("["):
-            if not raw.endswith("]"):
+            flow = _without_flow_comment(raw)
+            if not flow.endswith("]"):
                 raise FrontmatterError("%s: unterminated inline list" % label)
-            inner = raw[1:-1].strip()
+            inner = flow[1:-1].strip()
             # i is already past this line, so its file line number is i + 1.
             data[key] = [_list_item(p, label, i + 1)
                          for p in _split_flow_items(inner)] if inner else []
@@ -1199,6 +1226,8 @@ class Validator:
         self.file_set = None
         self.allowlist = BOUNDARY_ALLOWLIST if allowlist is None else allowlist
         self.allowlist_used = set()
+        self.incomplete_scans = set()  # publishable paths not fully scanned
+        self.unwalked = set()  # links and entries the walk could not read
         self.links = []
 
     def rel(self, path):
@@ -1285,6 +1314,7 @@ class Validator:
             else:
                 self.error(self.root / relative, message, rule="AAT-STRUCT-012")
         self.links = sorted(found)
+        self.unwalked = found | {relative for relative, _, _ in problems}
         for relative in self.links:
             self.error(self.root / relative,
                        "symbolic link or submodule (link: not followed; use a "
@@ -1893,15 +1923,18 @@ class Validator:
     def read_working_copy(self, relative):
         """Bytes of the working-tree file, or None when it is missing, not a
         regular file or unreadable. Never follows a symbolic link, including
-        one on any parent directory (check_links has already reported it)."""
+        one on any parent directory (check_links has already reported it).
+        Unless the file is missing, None marks the path's scan incomplete."""
         path = os.path.join(str(self.root), *relative.split("/"))
         # lstat every actual component from the root rather than comparing
         # spellings with recorded links: a case-insensitive filesystem lets
         # docs/swapdir name the junction recorded as docs/SWAPDIR.
         if self.linked(path):
+            self.incomplete_scans.add(relative)
             return None
         try:
             if not stat.S_ISREG(os.lstat(path).st_mode):
+                self.incomplete_scans.add(relative)
                 return None
             with open(path, "rb") as handle:
                 return handle.read()
@@ -1909,6 +1942,7 @@ class Validator:
             return None  # absent working copy: a staged-only file is fine
         except OSError:
             # Redacted: the rule and path only, never the exception text.
+            self.incomplete_scans.add(relative)
             self.error(self.root / relative,
                        "working copy cannot be read (read: the file was not "
                        "scanned)", rule="AAT-STRUCT-003")
@@ -1921,6 +1955,8 @@ class Validator:
         index = self.file_set.index or {}
         oids = sorted({oid for mode, oid in index.values() if mode in REGULAR_FILE_MODES})
         blobs = _read_blobs(self.root, oids) if oids else {}
+        # The conflict stages of an unmerged path are not scanned.
+        self.incomplete_scans.update(self.file_set.unmerged)
         for relative in self.file_set.paths:
             sources = []
             staged = None
@@ -1928,6 +1964,7 @@ class Validator:
             if entry is not None and entry[0] in REGULAR_FILE_MODES:
                 staged = blobs.get(entry[1])
                 if staged is None:
+                    self.incomplete_scans.add(relative)
                     self.error(self.root / relative,
                                "staged copy cannot be read (index: the object is "
                                "missing or git failed; it was not scanned)",
@@ -1940,7 +1977,7 @@ class Validator:
             self.scan_for_secrets(relative, sources)
 
     def scan_for_secrets(self, relative, sources):
-        reported, warned = set(), False
+        reported, warned, incomplete = set(), False, not sources
         for data in sources:
             try:
                 text = data.decode("utf-8")
@@ -1950,6 +1987,7 @@ class Validator:
                               "not scanned for secrets (not readable as UTF-8 text)",
                               rule="AAT-STRUCT-005")
                     warned = True
+                incomplete = True
                 continue
             seen = {}  # occurrences counted within this source only
             for number, line in enumerate(text.splitlines(), start=1):
@@ -1970,6 +2008,16 @@ class Validator:
                                    "line %d: likely %s (%s, fingerprint %s)"
                                    % (number, description, rule, print_),
                                    rule="AAT-STRUCT-094")
+        if incomplete:
+            self.incomplete_scans.add(relative)
+
+    def scan_incomplete(self, relative):
+        """True when a copy of the path may exist that was not scanned, so an
+        unused allowlist entry for it is not known to be stale."""
+        if relative in self.file_set.paths:
+            return relative in self.incomplete_scans
+        return any(base == "." or relative == base
+                   or relative.startswith(base + "/") for base in self.unwalked)
 
     def check_distributable(self):
         publishable = set(self.file_set.paths)
@@ -2012,7 +2060,8 @@ class Validator:
                            "allowlist entry has no reason (%s)" % label,
                            rule="AAT-STRUCT-098")
             elif (key not in self.allowlist_used
-                  and "check_secrets" not in self.failed_checks):
+                  and "check_secrets" not in self.failed_checks
+                  and not self.scan_incomplete(relative)):
                 self.error(self.root / relative,
                            "stale allowlist entry (%s); it suppresses nothing" % label,
                            rule="AAT-STRUCT-099")

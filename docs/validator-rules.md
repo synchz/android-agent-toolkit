@@ -95,4 +95,4 @@ Where the table lists both tags, the finding itself shows which one applies.
 | AAT-STRUCT-096 | error | toolkit | The agents directory holds only top-level Markdown files. | Move or remove the entry. |
 | AAT-STRUCT-097 | error | toolkit | Every file a consumer copies is in the publishable file set. | Add the file to git or remove it. |
 | AAT-STRUCT-098 | error | toolkit | An allowlist entry is for a secret rule and has a reason. | Correct or remove the entry. |
-| AAT-STRUCT-099 | error | toolkit | An allowlist entry suppresses a current finding. | Remove the entry. |
+| AAT-STRUCT-099 | error | toolkit | An allowlist entry suppresses a current finding, unless the scan of its file was incomplete. | Remove the entry. |

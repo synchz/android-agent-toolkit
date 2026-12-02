@@ -2050,6 +2050,80 @@ class BoundaryCase(FixtureBase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("docs/architecture.md: stale allowlist entry", errors[0])
 
+    def allowlist_rules(self, relative):
+        """Rule IDs reported for relative when an allowlist entry for it
+        matches nothing that can be scanned."""
+        allow = {(relative, "secret-github-token", "0" * 12): "synthetic example"}
+        with scrubbed_git_environ():
+            found, _ = validate_toolkit.validate_diagnostics(self.fixture,
+                                                             allowlist=allow)
+        return [d["ruleId"] for d in found if d["path"] == relative]
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_allowlist_entry_is_not_stale_when_staged_copy_unreadable(self):
+        self.git_init()
+        self.git("update-index", "--add", "--info-only", "--cacheinfo",
+                 "100644,%s,docs/status.md" % ("1" * 40))
+        self.assertEqual(self.allowlist_rules("docs/status.md"), ["AAT-STRUCT-093"])
+        # Another, fully scanned path is still reported.
+        self.assertEqual(self.allowlist_rules("docs/architecture.md"),
+                         ["AAT-STRUCT-099"])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_allowlist_entry_is_not_stale_when_path_unmerged(self):
+        self.git_init()
+        oid = subprocess.run(
+            ["git", "-C", str(self.fixture), "rev-parse", ":docs/status.md"],
+            check=True, capture_output=True, text=True, env=git_env()).stdout.strip()
+        records = "0 %s\tdocs/status.md\n" % ("0" * 40) + "".join(
+            "100644 %s %d\tdocs/status.md\n" % (oid, n) for n in (1, 2, 3))
+        subprocess.run(["git", "-C", str(self.fixture), "update-index",
+                        "--index-info"], input=records, check=True,
+                       capture_output=True, text=True, env=git_env())
+        self.assertEqual(self.allowlist_rules("docs/status.md"), ["AAT-STRUCT-092"])
+
+    def test_allowlist_entry_is_not_stale_when_working_copy_unreadable(self):
+        real = open
+
+        def fail(path, *args, **kwargs):
+            if str(path).endswith("data.bin"):
+                raise PermissionError("denied")
+            return real(path, *args, **kwargs)
+
+        self.write("docs/data.bin", "x\n")
+        with mock.patch("builtins.open", fail):
+            self.assertEqual(self.allowlist_rules("docs/data.bin"),
+                             ["AAT-STRUCT-003"])
+
+    def test_allowlist_entry_is_not_stale_when_no_copy_is_utf8(self):
+        (self.fixture / "docs/data.bin").write_bytes(b"\xff\xfe")
+        self.assertEqual(self.allowlist_rules("docs/data.bin"), ["AAT-STRUCT-005"])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_allowlist_entry_is_not_stale_when_one_copy_is_not_utf8(self):
+        self.git_init()
+        path = self.fixture / "docs/data.bin"
+        for staged, working in ((b"\xff\xfe", b"x\n"), (b"x\n", b"\xff\xfe")):
+            with self.subTest(staged=staged, working=working):
+                path.write_bytes(staged)
+                self.git("add", "docs/data.bin")
+                path.write_bytes(working)
+                self.assertEqual(self.allowlist_rules("docs/data.bin"),
+                                 ["AAT-STRUCT-005"])
+
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_allowlist_entry_is_stale_when_working_copy_is_absent(self):
+        self.git_init()
+        (self.fixture / "docs/status.md").unlink()
+        self.assertIn("AAT-STRUCT-099", self.allowlist_rules("docs/status.md"))
+
+    def test_allowlist_entry_is_not_stale_when_path_is_a_link(self):
+        (self.fixture / "docs/status.md").unlink()
+        self.symlink("docs/status.md", self.outside("status.md"))
+        rules = self.allowlist_rules("docs/status.md")
+        self.assertIn("AAT-STRUCT-011", rules)
+        self.assertNotIn("AAT-STRUCT-099", rules)
+
     def test_allowlist_entry_without_reason_rejected(self):
         token = "gh" + "p_" + "A1b2" * 9
         self.append_line("docs/architecture.md", "token " + token)
@@ -2862,13 +2936,39 @@ class ContractCase(FixtureBase):
             ('["", Read]', ["", "Read"]),
             ("[]", []),
             ("\n  - \"Read\"\n  - don't\n  - 'Glob'", ["Read", "don't", "Glob"]),
-            ('\n  - "Read" # note', ['"Read" # note']),
+            ('\n  - "Read" # note', ["Read"]),
+            ("\n  - 'Read' # it's \"x\"", ["Read"]),
+            ('\n  - "Read # note"', ["Read # note"]),
+            ('\n  - "Read # a" # b', ["Read # a"]),
+            ('\n  - "Read": x', ['"Read": x']),
+            ('["Read"] # note', ["Read"]),
+            ('["Read"] # note]', ["Read"]),
+            ('["Read # a"] # b', ["Read # a"]),
+            ('["Read # note", Glob]', ["Read # note", "Glob"]),
+            ("[Glob, 'it''s # x]']", ["Glob", "it''s # x]"]),
+            ("[Read#x, Glob] # note", ["Read#x", "Glob"]),
+            ("[] # note", []),
+            ('["Read": "a # b"]', ['Read": "a # b']),
+            ('[["a # b"], Glob]', ['["a # b"]', "Glob"]),
         ]
         for text, expected in valid:
             with self.subTest(valid=text):
                 lines = ("allowed-tools: " + text).split("\n")
                 self.assertEqual(validate_toolkit.parse_simple_yaml(lines),
                                  {"allowed-tools": expected})
+
+    def test_contract_yaml_inline_list_closed_only_in_a_comment(self):
+        for value in ('["Read" # Marker7Q]', "[Read # Marker7Q]",
+                      "[Read, # Marker7Q]", "[# Marker7Q]", "[ # Marker7Q]",
+                      "['Read', 'Glob' # it's Marker7Q]",
+                      '["Read" # "Marker7Q"]', '["Read": "Marker7Q]'):
+            with self.subTest(value=value):
+                self.write(SKILL, "---\nname: android-select-architecture\n"
+                           "allowed-tools: " + value + "\n"
+                           "description: A description.\n---\n\nBody.\n")
+                message = self.assert_finding("AAT-STRUCT-021", SKILL)
+                self.assertIn("'allowed-tools': unterminated inline list", message)
+                self.assertNotIn("Marker7Q", message)
 
     def test_contract_duplicate_component_ids(self):
         copy = ".claude/agents/second-agent.md"
