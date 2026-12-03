@@ -119,15 +119,41 @@ Findings:
   See the unexplained disagreement in
   [plugin-distribution.md](plugin-distribution.md).
 
+The commands above were run one by one by the maintainer script. The guarded
+blocks now in [../installation.md](../installation.md) keep the same `claude`
+commands in the same order, but as blocks they were run only against a stub
+`claude` (next section), not the real CLI.
+
+## Failure handling of the plugin blocks
+
+`scripts/test_installation_docs.py` runs the install, removal and replacement
+blocks as documented, with a stub `claude` first on `PATH`. No real Claude Code
+process is started. Covered: the complete sequence and its working folder; a
+failure of each command in turn, after which no later command runs and the
+status is nonzero; an empty, missing or non-directory app path and a failing
+`cd`, with no command run; an empty, missing or incomplete clone, with no
+command run; a relative clone path; an app or clone given as the bare relative
+path `-`, with `OLDPWD` at another valid directory; `CDPATH`. The documented
+recovery steps were not run.
+
 ## Manual copy
 
 `scripts/test_installation_docs.py` runs the Bash blocks extracted from
 [../installation.md](../installation.md) against temporary directories.
-19 tests pass on Python 3.13 and on 3.11, on Linux with GNU `cp`. They cover
+60 tests, the plugin block tests included, pass on Python 3.13 and on 3.11, on
+Linux with GNU `cp`. They cover
 the fixtures above, a second copy, only one destination present, dangling and
 live links, paths with spaces, removal keeping siblings, and removal followed
-by a newer copy. Empty `.claude/` folders that the copy created stay after
-removal.
+by a newer copy. They also cover, for both blocks, a linked `.claude`,
+`.claude/skills` or `.claude/agents` (consumer and link target unchanged) and
+an invalid app path; for the copy, a missing source asset, a parent that is a
+file, a failed `mkdir`, a failed copy of either asset and a failed cleanup; for
+removal, a linked or missing asset and a failed `rm`. For both blocks they
+cover an app given as a relative path that starts with `-` (`-`, `-rf`,
+`-tdecoy`), and for the copy a toolkit given that way, with an unrelated folder
+unchanged. Each refusal or failure must return a nonzero status. Empty
+`.claude/` folders that the copy created stay after removal, and may stay after
+a failed copy.
 
 Findings, all fixed in the documented blocks:
 
@@ -137,9 +163,23 @@ Findings, all fixed in the documented blocks:
    through a dangling link. The block now also tests `[ -L ]`.
 2. The Bash removal block relied on `$APP` from an earlier block. In a new
    shell it would have addressed `/.claude/...`. It now sets `APP`.
+3. Both blocks followed a linked parent folder out of the app. They now refuse
+   one.
+4. The copy block continued after a failed operation, and returned zero for a
+   conflict. It now stops, removes what that attempt copied, and returns a
+   nonzero status.
+5. The PowerShell blocks used wildcard paths and did not check for reparse
+   points. They now use `-LiteralPath` and refuse reparse points.
+6. The Bash blocks passed paths to `mkdir`, `cp` and `rm` without `--`, so a
+   relative path that starts with `-` was read as options. Each call now has
+   `--`.
 
-The PowerShell blocks were not run, and how their `Test-Path` check treats a
-dangling link was not checked.
+Finding in the plugin blocks, also fixed: Bash treats `cd -- -` as `$OLDPWD`,
+so a directory named `-` passed the checks and the commands ran in another
+folder. The blocks now put `./` before a relative path.
+
+The PowerShell blocks were not run. Tests check their text only, so their
+behaviour on links, junctions and special characters is unverified.
 
 ## Not run
 
@@ -151,4 +191,7 @@ dangling link was not checked.
 - `marketplace remove` without `--scope`, or with the marketplace declared in
   several scopes.
 - The cleanup of orphaned cache copies.
+- A real failed replacement and recovery from it; the guarded plugin blocks
+  with the real CLI.
+- An interrupted copy, or another process changing the same folders.
 - A real Android application, Gradle, or manual-copy discovery.
