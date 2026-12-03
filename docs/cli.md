@@ -27,7 +27,8 @@ network connection is opened by the CLI itself.
 
 Output and exit code are those of `scripts/validate_toolkit.py` on the same
 root, unchanged. The rules and the JSON document are described in
-[validator-rules.md](validator-rules.md). Claude Code is not needed. In a git
+[validator-rules.md](validator-rules.md); the schemas of both JSON documents are
+in [schemas.md](schemas.md). Claude Code is not needed. In a git
 checkout, the validator runs fixed, read-only git commands.
 
 ## doctor

@@ -1,0 +1,19 @@
+{
+  "checks": [
+    {
+      "detail": "version 3.13.5, minimum 3.11",
+      "id": "python",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "not found on PATH; needed for plugin use",
+      "id": "claude",
+      "required": true,
+      "status": "MISSING"
+    }
+  ],
+  "ok": false,
+  "schemaVersion": 1,
+  "tool": "validate_toolkit"
+}

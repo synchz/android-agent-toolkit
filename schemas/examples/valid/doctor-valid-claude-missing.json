@@ -1,0 +1,37 @@
+{
+  "checks": [
+    {
+      "detail": "version 3.13.5, minimum 3.11",
+      "id": "python",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "Linux is supported",
+      "id": "platform",
+      "required": false,
+      "status": "OK"
+    },
+    {
+      "detail": "is a readable directory",
+      "id": "root",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "not found on PATH; needed to validate a git checkout",
+      "id": "git",
+      "required": false,
+      "status": "MISSING"
+    },
+    {
+      "detail": "not found on PATH; needed for plugin use",
+      "id": "claude",
+      "required": true,
+      "status": "MISSING"
+    }
+  ],
+  "ok": false,
+  "schemaVersion": 1,
+  "tool": "aat doctor"
+}

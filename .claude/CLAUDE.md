@@ -28,6 +28,8 @@ Never copy this file into a consumer project.
 - `docs/` - how the toolkit works, how to install it, current status, sources,
   decisions and verification records.
 - `scripts/` - the structural validator and its tests.
+- `schemas/` - versioned schemas of the JSON output, with examples; see
+  [docs/schemas.md](../docs/schemas.md).
 - `.claude-plugin/plugin.json` - plugin manifest. The repository root is the
   plugin root; the manifest points at the `.claude/` paths above, so each
   asset has one copy. Its `agents` list must name every agent file.
@@ -75,6 +77,7 @@ root before proposing a commit:
 ```
 python scripts/validate_toolkit.py
 python scripts/test_validate_toolkit.py
+python scripts/test_schemas.py
 ```
 
 Use `py` in place of `python` on Windows if that is how Python is installed.

@@ -1,0 +1,19 @@
+{
+  "diagnostics": [
+    {
+      "message": "not scanned for secrets (not readable as UTF-8 text)",
+      "path": "docs/data.bin",
+      "ruleId": "AAT-STRUCT-005",
+      "severity": "warning",
+      "source": "toolkit"
+    }
+  ],
+  "fileSet": "tree",
+  "ok": true,
+  "schemaVersion": 1,
+  "summary": {
+    "errors": 0,
+    "warnings": 1
+  },
+  "tool": "validate_toolkit"
+}

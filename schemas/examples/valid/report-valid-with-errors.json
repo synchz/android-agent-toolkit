@@ -1,0 +1,54 @@
+{
+  "diagnostics": [
+    {
+      "message": "must be a JSON object",
+      "path": ".claude-plugin/marketplace.json",
+      "ruleId": "AAT-STRUCT-050",
+      "severity": "error",
+      "source": "claude"
+    },
+    {
+      "message": "required file is missing; create it at this path (restore it from the repository history or write it again)",
+      "path": "NOTICE",
+      "ruleId": "AAT-STRUCT-010",
+      "severity": "error",
+      "source": "toolkit"
+    },
+    {
+      "message": "line 124: broken link (link target fingerprint dfb14fbb9e7d)",
+      "path": "README.md",
+      "ruleId": "AAT-STRUCT-080",
+      "severity": "error",
+      "source": "toolkit"
+    },
+    {
+      "message": "private-only path (private-path: key or certificate file)",
+      "path": "docs/\\xff.pem",
+      "ruleId": "AAT-STRUCT-091",
+      "severity": "error",
+      "source": "toolkit"
+    },
+    {
+      "message": "line 225: broken link (link target fingerprint 586b1a63e9c2)",
+      "path": "docs/architecture.md",
+      "ruleId": "AAT-STRUCT-080",
+      "severity": "error",
+      "source": "toolkit"
+    },
+    {
+      "message": "not scanned for secrets (not readable as UTF-8 text)",
+      "path": "docs/data.bin",
+      "ruleId": "AAT-STRUCT-005",
+      "severity": "warning",
+      "source": "toolkit"
+    }
+  ],
+  "fileSet": "tree",
+  "ok": false,
+  "schemaVersion": 1,
+  "summary": {
+    "errors": 5,
+    "warnings": 1
+  },
+  "tool": "validate_toolkit"
+}
