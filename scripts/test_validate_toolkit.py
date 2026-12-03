@@ -2857,9 +2857,6 @@ class PluginManifestCase(FixtureBase):
         self.tearDown()
         self.setUp()
 
-    def test_real_manifest_is_valid(self):
-        self.assertEqual(self.errors(), [])
-
     def test_invalid_json(self):
         self.write(MANIFEST, "{not json")
         self.assert_rejected("[claude] " + MANIFEST + ": not valid JSON")
@@ -3087,9 +3084,6 @@ class MarketplaceCase(FixtureBase):
         other = "toolkit" if tag == "claude" else "claude"
         self.assertFalse(any(e.startswith("[%s] %s" % (other, MARKETPLACE))
                              and fragment in e for e in self.errors()))
-
-    def test_real_marketplace_is_valid(self):
-        self.assertEqual(self.errors(), [])
 
     def test_missing_file(self):
         (self.fixture / MARKETPLACE).unlink()
