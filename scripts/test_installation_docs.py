@@ -52,20 +52,21 @@ COPY_SHAPE = (
     'AGENT_DST="$APP/%s"' % AGENT,
     '[ -e "$SKILL_DST" ]', '[ -L "$SKILL_DST" ]',
     '[ -e "$AGENT_DST" ]', '[ -L "$AGENT_DST" ]',
-    'cp -R "$SKILL_SRC" "$SKILL_DST" || undo "$SKILL_DST"\n',
-    'cp "$AGENT_SRC" "$AGENT_DST" || undo "$SKILL_DST" "$AGENT_DST"\n',
+    'mkdir -p -- "$APP/.claude/skills" "$APP/.claude/agents" ||\n',
+    'cp -R -- "$SKILL_SRC" "$SKILL_DST" || undo "$SKILL_DST"\n',
+    'cp -- "$AGENT_SRC" "$AGENT_DST" || undo "$SKILL_DST" "$AGENT_DST"\n',
     REFUSAL,
 ) + PARENT_CHECK
 REMOVAL_SHAPE = (
     'APP="%s"' % APP_PLACEHOLDER,
     'SKILL_DST="$APP/%s"' % SKILL,
     'AGENT_DST="$APP/%s"' % AGENT,
-    'rm -r "$SKILL_DST" ||',
-    'rm "$AGENT_DST" ||',
+    'rm -r -- "$SKILL_DST" ||',
+    'rm -- "$AGENT_DST" ||',
 ) + PARENT_CHECK
 # Every filesystem change each block may make, in order.
-COPY_COMMANDS = ['rm -rf -- "$@"', "mkdir -p", "cp -R", "cp"]
-REMOVAL_COMMANDS = ["rm -r", "rm"]
+COPY_COMMANDS = ['rm -rf -- "$@"', "mkdir -p --", "cp -R --", "cp --"]
+REMOVAL_COMMANDS = ["rm -r --", "rm --"]
 PLUGIN_BLOCKS = {
     "install": ("## Plugin install (local clone)",
                 "TOOLKIT", TOOLKIT_PLACEHOLDER, (ADD, INSTALL, LIST)),
@@ -109,8 +110,11 @@ def checked(block, shape, placeholders):
 
 
 def check_commands(block, expected):
-    """The block changes files with exactly the commands expected."""
-    found = re.findall(r'^ *(rm -rf -- "\$@"|(?:rm|cp|mkdir)(?: -\w+)?)(?= )',
+    """The block changes files with exactly the commands expected.
+
+    The options are part of each command, so a missing "--" is a difference.
+    """
+    found = re.findall(r'^ *((?:rm|cp|mkdir)(?: -\S+)*(?: "\$@")?)(?= )',
                        block, re.M)
     if found != expected:
         raise ShapeError("block has an unexpected command: %r" % found)
@@ -219,10 +223,23 @@ class ShapeTests(unittest.TestCase):
             copy_block(self.text.replace("$APP/" + AGENT, "$APP/other.md"))
 
     def test_extra_removal_command_is_reported(self):
-        extra = self.text.replace('  rm "$AGENT_DST" ||',
-                                  '  rm -r "$APP"\n  rm "$AGENT_DST" ||')
+        extra = self.text.replace('  rm -- "$AGENT_DST" ||',
+                                  '  rm -r -- "$APP"\n'
+                                  '  rm -- "$AGENT_DST" ||')
         with self.assertRaisesRegex(ShapeError, "unexpected command"):
             removal_block(extra)
+
+    def test_missing_end_of_options_is_reported(self):
+        for extract, command in (
+                (copy_block, "mkdir -p"), (copy_block, "cp -R"),
+                (copy_block, "cp"), (copy_block, "rm -rf"),
+                (removal_block, "rm -r"), (removal_block, "rm")):
+            with self.subTest(command):
+                changed, found = re.subn(r"^( *%s) -- " % command, r"\1 ",
+                                         self.text, flags=re.M)
+                self.assertEqual(found, 1)
+                with self.assertRaises(ShapeError):
+                    extract(changed)
 
     def test_every_marketplace_remove_command_names_the_local_scope(self):
         found = re.findall(r"claude plugin marketplace remove[^\n&`|]*",
@@ -510,15 +527,15 @@ class ManualCopyTests(BashTestCase):
         write(top / "app" / "build.gradle.kts", "plugins {}\n")
         return top
 
-    def copy(self, toolkit=None, app=None):
+    def copy(self, toolkit=None, app=None, cwd=None):
         block = copy_block(self.text)
         block = block.replace(TOOLKIT_PLACEHOLDER, str(toolkit or self.toolkit))
         return self.run_bash(
-            block.replace(APP_PLACEHOLDER, str(app or self.app)))
+            block.replace(APP_PLACEHOLDER, str(app or self.app)), cwd)
 
-    def remove(self, app=None):
+    def remove(self, app=None, cwd=None):
         return self.run_bash(removal_block(self.text).replace(
-            APP_PLACEHOLDER, str(app or self.app)))
+            APP_PLACEHOLDER, str(app or self.app)), cwd)
 
     def assert_installed(self, before, toolkit=None, app=None):
         """Assets equal the source, and nothing else in the app changed."""
@@ -748,6 +765,71 @@ class ManualCopyTests(BashTestCase):
         self.toolkit = self.make_toolkit("tool kit clone")
         self.app = self.make_app("my android app")
         self.assert_round_trip()
+
+    def make_decoy(self):
+        """The folder that "-tdecoy/<asset>" would name as options to GNU cp.
+
+        Both asset paths are directories, so cp -t could write into them.
+        """
+        decoy = self.base / "parent" / "decoy"
+        write(decoy / SKILL / "SKILL.md", "decoy skill\n")
+        write(decoy / AGENT / "keep.md", "decoy agent\n")
+        return decoy
+
+    def assert_hyphen_copy(self, app=None, toolkit=None):
+        decoy = self.make_decoy()
+        parent = decoy.parent
+        if app:
+            self.app = self.make_app("parent/" + app)
+        if toolkit:
+            self.toolkit = self.make_toolkit("parent/" + toolkit)
+        before = snapshot(self.app)
+        source, other = snapshot(self.toolkit), snapshot(decoy)
+        entries = sorted(os.listdir(str(parent)))
+        # The names alone, relative to the parent: an absolute path would not
+        # start with "-".
+        result = self.copy(app=app, toolkit=toolkit, cwd=parent)
+        # Checked first: a wrong write matters more than the exit status.
+        self.assertEqual(snapshot(decoy), other)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "", ""))
+        self.assert_installed(before)
+        self.assertEqual(snapshot(self.toolkit), source)
+        self.assertEqual(sorted(os.listdir(str(parent))), entries)
+
+    def test_copy_into_a_relative_app_starting_with_hyphen(self):
+        for name in ("-", "-rf", "-tdecoy"):
+            with self.subTest(name):
+                self.assert_hyphen_copy(app=name)
+
+    def test_copy_from_a_relative_toolkit_starting_with_hyphen(self):
+        for name in ("-", "-rf", "-tdecoy"):
+            with self.subTest(name):
+                self.app = self.make_app("app for " + name)
+                self.assert_hyphen_copy(toolkit=name)
+
+    def test_copy_between_relative_paths_starting_with_hyphen(self):
+        self.assert_hyphen_copy(app="-", toolkit="-toolkit")
+
+    def test_removal_from_a_relative_app_starting_with_hyphen(self):
+        decoy = self.make_decoy()
+        for name in ("-", "-rf", "-tdecoy"):
+            with self.subTest(name):
+                app = self.make_app("parent/" + name)
+                write(app / ".claude/skills/own-skill/SKILL.md", "own\n")
+                write(app / ".claude/agents/own-agent.md", "own\n")
+                before = snapshot(app)
+                # Installed without the copy block, so that only the removal
+                # block is under test.
+                shutil.copytree(str(self.toolkit / SKILL), str(app / SKILL))
+                shutil.copy2(str(self.toolkit / AGENT), str(app / AGENT))
+                other = snapshot(decoy)
+                result = self.remove(app=name, cwd=decoy.parent)
+                self.assertEqual(snapshot(decoy), other)
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (0, "", ""))
+                self.assertEqual(snapshot(app), before)
 
     def test_upgrade_by_removal_then_copy_leaves_no_stale_file(self):
         newer = self.make_toolkit("newer")

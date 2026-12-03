@@ -140,7 +140,7 @@ recovery steps were not run.
 
 `scripts/test_installation_docs.py` runs the Bash blocks extracted from
 [../installation.md](../installation.md) against temporary directories.
-55 tests, the plugin block tests included, pass on Python 3.13 and on 3.11, on
+60 tests, the plugin block tests included, pass on Python 3.13 and on 3.11, on
 Linux with GNU `cp`. They cover
 the fixtures above, a second copy, only one destination present, dangling and
 live links, paths with spaces, removal keeping siblings, and removal followed
@@ -148,9 +148,12 @@ by a newer copy. They also cover, for both blocks, a linked `.claude`,
 `.claude/skills` or `.claude/agents` (consumer and link target unchanged) and
 an invalid app path; for the copy, a missing source asset, a parent that is a
 file, a failed `mkdir`, a failed copy of either asset and a failed cleanup; for
-removal, a linked or missing asset and a failed `rm`. Each refusal or failure
-must return a nonzero status. Empty `.claude/` folders that the copy created
-stay after removal, and may stay after a failed copy.
+removal, a linked or missing asset and a failed `rm`. For both blocks they
+cover an app given as a relative path that starts with `-` (`-`, `-rf`,
+`-tdecoy`), and for the copy a toolkit given that way, with an unrelated folder
+unchanged. Each refusal or failure must return a nonzero status. Empty
+`.claude/` folders that the copy created stay after removal, and may stay after
+a failed copy.
 
 Findings, all fixed in the documented blocks:
 
@@ -167,6 +170,9 @@ Findings, all fixed in the documented blocks:
    nonzero status.
 5. The PowerShell blocks used wildcard paths and did not check for reparse
    points. They now use `-LiteralPath` and refuse reparse points.
+6. The Bash blocks passed paths to `mkdir`, `cp` and `rm` without `--`, so a
+   relative path that starts with `-` was read as options. Each call now has
+   `--`.
 
 Finding in the plugin blocks, also fixed: Bash treats `cd -- -` as `$OLDPWD`,
 so a directory named `-` passed the checks and the commands ran in another

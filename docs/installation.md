@@ -379,10 +379,10 @@ AGENT_DST="$APP/.claude/agents/android-architect.md"
     fail "Destination already exists. Resolve the conflict before installing."
   fi
 
-  mkdir -p "$APP/.claude/skills" "$APP/.claude/agents" ||
+  mkdir -p -- "$APP/.claude/skills" "$APP/.claude/agents" ||
     fail "Cannot create the destination folders. No asset was copied."
-  cp -R "$SKILL_SRC" "$SKILL_DST" || undo "$SKILL_DST"
-  cp "$AGENT_SRC" "$AGENT_DST" || undo "$SKILL_DST" "$AGENT_DST"
+  cp -R -- "$SKILL_SRC" "$SKILL_DST" || undo "$SKILL_DST"
+  cp -- "$AGENT_SRC" "$AGENT_DST" || undo "$SKILL_DST" "$AGENT_DST"
 )
 ```
 
@@ -393,7 +393,9 @@ PowerShell block throws. If a copy fails, only the destinations that this
 attempt started to copy are removed; both were absent when it began. Empty
 `.claude/` folders that it created may stay. If it reports an incomplete
 installation, or was interrupted, check both destinations, delete only what
-that attempt created, and run the block again.
+that attempt created, and run the block again. In the Bash copy and removal
+blocks, `--` keeps a relative path that starts with `-` from being read as
+options.
 
 Neither block is written to touch your `CLAUDE.md`, `.claude/settings.json` or
 any other existing file, and neither protects against another process
@@ -525,8 +527,8 @@ AGENT_DST="$APP/.claude/agents/android-architect.md"
   [ -f "$AGENT_DST" ] && [ ! -L "$AGENT_DST" ] ||
     refuse "the installed agent is missing, or is not a real file."
 
-  rm -r "$SKILL_DST" || fail "Removal incomplete. Check: $SKILL_DST"
-  rm "$AGENT_DST" || fail "Removal incomplete. Check: $AGENT_DST"
+  rm -r -- "$SKILL_DST" || fail "Removal incomplete. Check: $SKILL_DST"
+  rm -- "$AGENT_DST" || fail "Removal incomplete. Check: $AGENT_DST"
 )
 ```
 
