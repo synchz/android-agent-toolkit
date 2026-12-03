@@ -43,11 +43,19 @@ To confirm discovery, open Claude Code in `$APP` and ask which skills and
 subagent types are available. Expect the two namespaced names above.
 
 Observed: in a new empty workspace on Claude Code 2.1.332, both namespaced
-names were discovered after this install. Neither was invoked. Those runs,
-and the package audit in the same record, used toolkit revision `db11ee5`;
-later revisions were not installed or audited, and the plugin and
-marketplace manifests have not changed since. See
+names were discovered after this install. Neither was invoked. Those
+discovery runs, and the package audit in the same record, used toolkit
+revision `db11ee5`; discovery was not repeated at later revisions. See
 [verification/plugin-distribution.md](verification/plugin-distribution.md).
+
+Observed later, with no session or model call: install, repeated install,
+removal, replacement and rollback on Claude Code 2.1.332, Linux, local scope,
+at revisions `db11ee5` and `98b2569`. In the small test repositories the only
+consumer file that changed was `.claude/settings.local.json`. See
+[verification/installation-lifecycle.md](verification/installation-lifecycle.md).
+
+Adding the marketplace or installing a second time exits 0 and leaves one
+entry of each.
 
 A remote marketplace from GitHub (`owner/repo`) was not run and is not
 documented here. Only Claude Code 2.1.332 was tested.
@@ -60,14 +68,12 @@ claude plugin marketplace remove android-agent-toolkit --scope local
 claude plugin list
 ```
 
-Documented: without `--scope`, `marketplace remove` removes the
-marketplace from every settings scope, so keep `--scope local` if you also
-added it at user or project scope. The recorded runs used the command
-without `--scope`, in a workspace where only the local scope declared it;
-the `--scope local` form was not run.
+Always keep `--scope local`. Documented: without `--scope`, `marketplace
+remove` removes the marketplace from every settings scope. The form above was
+run, including with another marketplace entry in the same settings file, and
+that entry was kept.
 
-Leftovers observed after the recorded uninstall and marketplace removal runs
-(which removed the marketplace without `--scope`):
+Leftovers observed after removal:
 
 - The cached copy of the plugin stays, marked as orphaned, under the Claude
   plugins cache, by default `~/.claude/plugins/cache/android-agent-toolkit/`.
@@ -76,8 +82,48 @@ Leftovers observed after the recorded uninstall and marketplace removal runs
 - `$APP/.claude/settings.local.json` may stay, with empty `enabledPlugins`
   and `extraKnownMarketplaces` entries. It is personal and not committed.
 
-Updating the plugin was not run: neither `claude plugin update` nor a
-reinstall from a newer toolkit revision has been tried.
+### Updating and rolling back the plugin
+
+Use a separate clean clone of the revision you want, `$TOOLKIT_NEW`, and
+replace the plugin:
+
+```bash
+cd "$APP"
+claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin marketplace remove android-agent-toolkit --scope local
+claude plugin marketplace add "$TOOLKIT_NEW" --scope local
+claude plugin install android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin list
+```
+
+Check that "Read from" names the new clone. Start a new Claude Code session
+afterwards. To roll back, run the same commands with a clone of the older
+revision. Both directions were run.
+
+Keep the old clone until the plugin has been uninstalled from it.
+
+Two things are not a full replacement:
+
+- **Moving the clone** (`git pull`, `git checkout`). The plugin is read from
+  the clone, so its files change with no command. The CLI says edits there
+  take effect at the next session start or `/reload-plugins`; no session was
+  run to confirm it. The cached copy and the recorded commit stay old. Leave a
+  clone in use at its revision.
+- **`claude plugin update`.** Run after `marketplace update`, it exited 0 and
+  reported nothing to update. The manifest version was the same at both
+  revisions. The cached copy and the recorded commit stayed old.
+
+### Limits of the plugin path
+
+Tested: Claude Code 2.1.332, Linux, local scope, revisions `db11ee5` and
+`98b2569`, small unbuilt repositories. Not run:
+
+- user and project scope, a remote marketplace, interactive `/plugin`;
+- other Claude Code versions, macOS and Windows;
+- an update between different manifest versions;
+- deleting the clone while the plugin is installed;
+- `/reload-plugins`, and discovery or invocation after a replacement;
+- a real Android application.
 
 ## Do not install both ways
 
@@ -87,8 +133,11 @@ both names. Pick one path per app.
 
 ## What gets installed (manual copy)
 
-This section and the ones after it describe the manual-copy path. Its steps
-have been written but not yet carried out against a real consumer project.
+This section and the ones after it describe the manual-copy path. The Bash
+copy and removal blocks are run against temporary directories, on Linux, by
+`scripts/test_installation_docs.py`. The PowerShell blocks were not run. No
+steps have been carried out against a real consumer project, and discovery
+after a manual copy was not run.
 
 | Source in the toolkit | Destination in your app |
 |---|---|
@@ -153,7 +202,8 @@ APP="<path to your Android app repository>"
 SKILL_DST="$APP/.claude/skills/android-select-architecture"
 AGENT_DST="$APP/.claude/agents/android-architect.md"
 
-if [ -e "$SKILL_DST" ] || [ -e "$AGENT_DST" ]; then
+if [ -e "$SKILL_DST" ] || [ -L "$SKILL_DST" ] ||
+   [ -e "$AGENT_DST" ] || [ -L "$AGENT_DST" ]; then
   echo "Destination already exists. Resolve the conflict before installing." >&2
 else
   mkdir -p "$APP/.claude/skills" "$APP/.claude/agents"
@@ -162,8 +212,10 @@ else
 fi
 ```
 
-Both scripts refuse to overwrite. Neither touches your `CLAUDE.md`,
-`.claude/settings.json` or any other existing file.
+Both scripts check for an existing destination before copying. The Bash one
+also refuses a dangling link there; the PowerShell one was not checked for
+that. Neither is written to touch your `CLAUDE.md`, `.claude/settings.json` or
+any other existing file.
 
 ## After you copy
 
@@ -199,11 +251,13 @@ installed files in place; local edits make the recorded revision untrue.
 
 ## Removal
 
-Delete exactly the two installed paths and nothing else.
+Delete exactly the two installed paths and nothing else. Set the app path
+again: in a new shell the variable from the copy step is empty.
 
 PowerShell:
 
 ```powershell
+$App = "<path to your Android app repository>"
 Remove-Item -Recurse (Join-Path $App ".claude\skills\android-select-architecture")
 Remove-Item (Join-Path $App ".claude\agents\android-architect.md")
 ```
@@ -211,6 +265,7 @@ Remove-Item (Join-Path $App ".claude\agents\android-architect.md")
 Bash:
 
 ```bash
+APP="<path to your Android app repository>"
 rm -r "$APP/.claude/skills/android-select-architecture"
 rm "$APP/.claude/agents/android-architect.md"
 ```
