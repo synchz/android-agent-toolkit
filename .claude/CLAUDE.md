@@ -71,14 +71,18 @@ that exist.
 
 ## Validation
 
-Requires Python 3.11 or newer, standard library only. Run from the repository
-root before proposing a commit:
+The scripts and tests require Python 3.11 or newer, standard library only. Run
+from the repository root before proposing a commit:
 
 ```
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
 python scripts/validate_toolkit.py
-python scripts/test_validate_toolkit.py
-python scripts/test_schemas.py
+python scripts/validate_toolkit.py --format json
 ```
+
+[docs/ci.md](../docs/ci.md) lists these with the pinned Ruff check and the CI
+workflow. Keep that page and `.github/workflows/ci.yml` in step. Ruff is a
+developer and CI tool; never import it from `scripts/*.py`.
 
 Use `py` in place of `python` on Windows if that is how Python is installed.
 When adding a validator rule, add a failing fixture test for it and tag the
