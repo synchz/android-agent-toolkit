@@ -1085,10 +1085,10 @@ def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
     return sorted(files), sorted(set(links))
 
 
-def _any_link(root, path):
-    """True when path, or any directory between root and path, is a symbolic
-    link. Raises ValueError, without looking anything up, when path is not in
-    root."""
+def _first_link(root, path):
+    """POSIX path, relative to root, of the first component between root and
+    path (included) that is a symbolic link, or None. Raises ValueError,
+    without looking anything up, when path is not in root."""
     relative = _lexical_relative(root, path)
     if relative is None:
         raise ValueError("path is outside the root")
@@ -1096,8 +1096,14 @@ def _any_link(root, path):
     for part in Path(relative).parts:
         current = current / part
         if is_link_or_junction(current):
-            return True
-    return False
+            return _lexical_relative(root, current)
+    return None
+
+
+def _any_link(root, path):
+    """True when path, or any directory between root and path, is a symbolic
+    link. Raises ValueError like _first_link."""
+    return _first_link(root, path) is not None
 
 
 # Global git options for every read: never fetch a missing object from a
@@ -1346,17 +1352,27 @@ def distributable_files(root, prune=(), root_fd=None, problems=None, links=None)
     is then not resolved again, and RootReplaced is raised when root is not
     that directory. When problems is a list, the problem triples of the walks
     and of listing the skills directory are appended to it, with paths relative
-    to root. When links is a list, the links the walks met, and the skills
-    directory when its listing is refused as a link, are appended likewise."""
+    to root. When links is a list, the links the walks met, the skills
+    directory when its listing is refused as a link, and the first link on the
+    path of the template, the skills directory or the agents directory, unless
+    it lies in prune, are appended likewise."""
     root = Path(root) if root_fd is not None else Path(root).resolve()
     _require_pinned_root(root, root_fd)
     found = []
+
+    def through_link(path):
+        link = _first_link(root, path)
+        if (link is not None and links is not None
+                and not any(link == p or link.startswith(p + "/") for p in prune)):
+            links.append(link)
+        return link is not None
+
     template = root / DISTRIBUTED_TEMPLATE
-    if not _any_link(root, template) and template.is_file():
+    if not through_link(template) and template.is_file():
         found.append(DISTRIBUTED_TEMPLATE)
     starts = []
     skills = root / ".claude" / "skills"
-    if not _any_link(root, skills) and skills.is_dir():
+    if not through_link(skills) and skills.is_dir():
         try:
             starts += [".claude/skills/%s/" % name for name
                        in list_directories(root, ".claude/skills", root_fd)]
@@ -1368,7 +1384,7 @@ def distributable_files(root, prune=(), root_fd=None, problems=None, links=None)
                 problems.append((".claude/skills", _unlistable_message(exc),
                                  "unlistable"))
     agents = root / ".claude" / "agents"
-    if not _any_link(root, agents) and agents.is_dir():
+    if not through_link(agents) and agents.is_dir():
         starts.append(".claude/agents/")
     for start in starts:
         if any(start.startswith(p + "/") or start == p + "/" for p in prune):

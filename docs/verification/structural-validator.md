@@ -30,7 +30,10 @@ format is text.
   counts) and `diagnostics`. Each diagnostic has `ruleId`, `severity`, `source`,
   `path` and `message`. Diagnostics are sorted by path, rule ID, severity and
   message. `fileSet` is `git`, `tree`, or `unknown` when building the file set
-  raised an unexpected exception or the root could not be opened.
+  raised an unexpected exception, the root could not be opened, or the opened
+  root was replaced and the audit stopped with `AAT-STRUCT-004` before the file
+  set was enumerated
+  (`test_root_replaced_right_after_it_is_opened_is_not_audited`).
 - Paths in diagnostics are relative to the root with POSIX separators. The root
   itself is `.`.
 - Exit codes: 0 for no errors, 1 for one or more errors, 2 for a usage error. A
@@ -152,8 +155,9 @@ Links and the root:
 - `check_links` reports every link that the walk or the index shows with
   `AAT-STRUCT-011`. In tree mode this includes a link that only the first walk,
   the one that lists the files, met. It is not followed later in the run.
-  `check_distributable` reports in the same way a link that its own walk meets
-  and `check_links` did not report.
+  `check_distributable` reports in the same way a link that `check_links` did
+  not report and that its own walk meets, or that its direct tests of the
+  template, the skills directory and the agents directory find.
 - A `.git` entry that is a link is refused before git is run.
 - These checks cover the validator's own file access. Git is a separate program
   and can read its own configuration, and the repository of a linked work tree,
@@ -187,7 +191,7 @@ the full suite.
 | AC04 | Machine-readable output | ContractCase: `test_contract_json_output`, `test_contract_deterministic_ordering` | Observed |
 | AC05 | Missing files produce actionable errors | ContractCase: `test_contract_missing_manifest`, `test_contract_missing_skill_md`. LinkAndRootCase: `test_required_file_that_is_a_link_is_missing`. FixtureCase: `test_missing_agent_file`, `test_missing_boundaries_doc`, `test_missing_skill_reference` | Observed for the new tests. The existing tests belong to the full suite, not recorded here |
 | AC06 | Malformed YAML does not crash or execute objects | ContractCase: `test_contract_malformed_yaml`. InternalErrorCase: `test_internal_error_in_one_check_is_contained`, `test_internal_error_in_every_check_is_contained`. FixtureCase: `test_unsupported_yaml_is_tagged_toolkit_not_claude` | Observed for the new tests. The existing test belongs to the full suite, not recorded here |
-| AC07 | Files outside the workspace are not traversed | ContractCase: `test_contract_traversal_attempt`, `test_contract_symlink_escape`. LinkAndRootCase: `test_required_file_that_is_a_link_is_missing`, `test_marketplace_source_manifest_that_is_a_link_is_missing`, `test_link_in_an_unlistable_directory_is_not_followed`, `test_read_refuses_a_link`, `test_lexical_walk_never_stats_a_link_target`. InternalErrorCase: `test_internal_error_in_check_links_still_follows_no_link`, `test_allowlist_path_outside_the_root_is_not_printed`. BoundaryCase: `test_external_file_symlink_rejected_and_not_read`, `test_directory_symlink_rejected_and_not_descended`, `test_linked_git_entry_is_rejected_without_running_git` | Observed for the new tests. The existing tests belong to the full suite, not recorded here |
+| AC07 | Files outside the workspace are not traversed | ContractCase: `test_contract_traversal_attempt`, `test_contract_symlink_escape`. LinkAndRootCase: `test_required_file_that_is_a_link_is_missing`, `test_marketplace_source_manifest_that_is_a_link_is_missing`, `test_link_in_an_unlistable_directory_is_not_followed`, `test_read_refuses_a_link`, `test_lexical_walk_never_stats_a_link_target`. InternalErrorCase: `test_internal_error_in_check_links_still_follows_no_link`, `test_allowlist_path_outside_the_root_is_not_printed`. BoundaryCase: `test_external_file_symlink_rejected_and_not_read`, `test_directory_symlink_rejected_and_not_descended`, `test_linked_git_entry_is_rejected_without_running_git` | Observed for the new tests. The existing tests belong to the full suite, not recorded here. The tests cover the validator's own access in the traversal and link cases they inject. Git still receives the root by path and can observe a linked work tree. A root that is replaced and put back between two identity comparisons is not detected. Without a descriptor, the path-based mode does not compare identity. See Links and the root above |
 | AC08 | Existing behaviour is preserved where useful | The existing cases: FixtureCase, BoundaryCase, PluginManifestCase, MarketplaceCase, PackageAuditCase, PluginStructureCase, PluginBoundaryCase. Intended differences are listed below | Full suite not recorded here |
 
 ## Required tests

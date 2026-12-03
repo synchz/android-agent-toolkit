@@ -339,16 +339,20 @@ class FixtureBase(unittest.TestCase):
 
         def spy(real):
             def record(path, *args, **kwargs):
-                if os.path.realpath(str(path)).startswith(outside):
+                # An int is a descriptor, as os.fdopen passes to io.open.
+                if not isinstance(path, int) and \
+                        os.path.realpath(str(path)).startswith(outside):
                     touched.append(str(path))
                 return real(path, *args, **kwargs)
             return record
 
+        # Path.open, and so Path.read_bytes, looks open up in io.
         with mock.patch.object(Path, "exists", spy(Path.exists)), \
                 mock.patch.object(Path, "is_file", spy(Path.is_file)), \
                 mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
                 mock.patch.object(Path, "read_text", spy(Path.read_text)), \
                 mock.patch("builtins.open", spy(open)), \
+                mock.patch.object(io, "open", spy(io.open)), \
                 self.no_outside_open():
             yield
         self.assertEqual(touched, [])
@@ -378,8 +382,9 @@ class FixtureBase(unittest.TestCase):
     @contextlib.contextmanager
     def no_outside_access(self):
         """no_outside_stat, and also fail when os.stat, os.lstat or os.scandir
-        reaches anything outside, by path or descriptor. Judged by identity, so
-        looking at a link itself is allowed."""
+        reaches anything outside, by path or descriptor, or fails on a name
+        that would be outside. Judged by identity, so looking at a link itself
+        is allowed."""
         real_stat, real_lstat, real_scandir = os.stat, os.lstat, os.scandir
         outside = []
         for current, _, names in os.walk(os.path.join(self._tmp.name, "outside")):
@@ -388,22 +393,51 @@ class FixtureBase(unittest.TestCase):
         self.assertTrue(outside, "fixture precondition: nothing outside")
         touched = []
 
-        def note(call, info):
-            if any(os.path.samestat(info, o) for o in outside):
+        def is_outside(info):
+            return any(os.path.samestat(info, o) for o in outside)
+
+        def missing_outside(path, dir_fd, follow, hops=40):
+            """True when the failed lookup of path ended outside: the nearest
+            directory that exists, through any dangling link, is outside."""
+            if follow and hops:
+                try:
+                    target = os.readlink(path, dir_fd=dir_fd)
+                except OSError:
+                    pass  # not a link
+                else:
+                    return missing_outside(
+                        os.path.join(os.path.dirname(path), target), dir_fd,
+                        True, hops - 1)
+            parent = os.path.dirname(path)
+            if parent == path:
+                return False
+            try:
+                info = real_stat(parent or ".", dir_fd=dir_fd)
+            except OSError:
+                return missing_outside(parent, dir_fd, True, hops)
+            return is_outside(info)
+
+        def looked_up(call, path, dir_fd=None, follow_symlinks=True):
+            try:
+                info = real_stat(path, dir_fd=dir_fd,
+                                 follow_symlinks=follow_symlinks)
+            except OSError:
+                if not isinstance(path, int) and missing_outside(
+                        os.fsdecode(path), dir_fd, follow_symlinks):
+                    touched.append(call)
+                raise
+            if is_outside(info):
                 touched.append(call)
-
-        def checked_stat(*args, **kwargs):
-            info = real_stat(*args, **kwargs)
-            note("stat", info)
             return info
 
-        def checked_lstat(*args, **kwargs):
-            info = real_lstat(*args, **kwargs)
-            note("lstat", info)
-            return info
+        def checked_stat(path, *, dir_fd=None, follow_symlinks=True):
+            return looked_up("stat", path, dir_fd, follow_symlinks)
+
+        def checked_lstat(path, *, dir_fd=None):
+            return looked_up("lstat", path, dir_fd, False)
 
         def checked_scandir(target="."):
-            note("scandir", real_stat(target))
+            looked_up("scandir", target)
             return real_scandir(target)
 
         with self.no_outside_stat(), \
@@ -2696,6 +2730,60 @@ class BoundaryCase(FixtureBase):
                     self.assertTrue(path.is_symlink())
                     self.assertEqual(rules, [("AAT-STRUCT-011", relative)])
 
+    # Paths the distributable pass tests itself, or that lie above one of them.
+    DIRECT_ASSET_PATHS = ("templates/consumer-claude-guidance.md", "templates",
+                          ".claude/skills", ".claude/agents", ".claude")
+
+    def test_direct_asset_path_that_becomes_a_link_is_reported(self):
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for relative in self.DIRECT_ASSET_PATHS:
+                # Just after the link audit or the secret scan, or just before
+                # the distributable pass.
+                for moment in ("check_links", "check_secrets",
+                               "check_distributable"):
+                    with self.subTest(by_fd=by_fd, relative=relative,
+                                      moment=moment):
+                        self.tearDown()
+                        self.setUp()
+                        self.symlink("probe", self.fixture)  # or skip
+                        (self.fixture / "probe").unlink()
+                        # Copied before the run, so that the guard knows every
+                        # object behind the link.
+                        path = self.fixture / relative
+                        directory = path.is_dir()
+                        target = self.outside("copy")
+                        if directory:
+                            shutil.copytree(str(path), str(target))
+                        else:
+                            shutil.copy2(str(path), str(target))
+                        real = getattr(validate_toolkit.Validator, moment)
+                        calls = []
+
+                        def swap():
+                            calls.append(moment)
+                            path.rename(Path(self._tmp.name) / "moved")
+                            os.symlink(str(target), str(path),
+                                       target_is_directory=directory)
+
+                        def hook(validator):
+                            if moment == "check_distributable":
+                                swap()
+                                return real(validator)
+                            result = real(validator)
+                            swap()
+                            return result
+
+                        with self.no_outside_access():
+                            rules = self.late_failure_rules(
+                                by_fd, mock.patch.object(
+                                    validate_toolkit.Validator, moment, hook))
+                        self.assertEqual(calls, [moment])
+                        self.assertTrue(path.is_symlink())
+                        expected = [("AAT-STRUCT-011", relative)]
+                        if moment == "check_links":  # other checks report too
+                            rules = [r for r in rules if r[0] == "AAT-STRUCT-011"]
+                        self.assertEqual(rules, expected)
+
     def test_link_reported_by_check_links_is_not_repeated_by_distributable(self):
         external = self.outside("dir/inner.md")
         external.write_text("x\n", encoding="utf-8")
@@ -2705,6 +2793,24 @@ class BoundaryCase(FixtureBase):
             with self.subTest(by_fd=by_fd):
                 self.assertEqual(self.late_failure_rules(by_fd),
                                  [("AAT-STRUCT-011", relative)])
+
+    def test_linked_direct_asset_path_is_reported_once(self):
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for relative in self.DIRECT_ASSET_PATHS:
+                with self.subTest(by_fd=by_fd, relative=relative):
+                    self.tearDown()
+                    self.setUp()
+                    self.symlink("probe", self.fixture)  # or skip
+                    (self.fixture / "probe").unlink()
+                    path = self.fixture / relative
+                    target = self.outside("moved")
+                    path.rename(target)
+                    os.symlink(str(target), str(path),
+                               target_is_directory=target.is_dir())
+                    with self.no_outside_access():
+                        rules = self.late_failure_rules(by_fd)
+                    self.assertEqual([r for r in rules if r[0] == "AAT-STRUCT-011"],
+                                     [("AAT-STRUCT-011", relative)])
 
 
 MANIFEST = ".claude-plugin/plugin.json"
@@ -3814,12 +3920,16 @@ class LinkAndRootCase(FixtureBase):
 
     @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
     def test_run_uses_one_pinned_root_and_closes_it(self):
-        real_open, by_path = os.open, []
+        real_open, by_path, opened = os.open, [], []
 
         def opening(path, *args, **kwargs):
-            if kwargs.get("dir_fd") is None:
+            by_name = kwargs.get("dir_fd") is None
+            if by_name:
                 by_path.append(str(path))
-            return real_open(path, *args, **kwargs)
+            fd = real_open(path, *args, **kwargs)
+            if by_name:
+                opened.append(fd)
+            return fd
 
         validator = validate_toolkit.Validator(self.fixture)
         with scrubbed_git_environ(), \
@@ -3827,6 +3937,9 @@ class LinkAndRootCase(FixtureBase):
             self.assertEqual(validator.run(), [])
         self.assertEqual(by_path, [str(validator.root)])
         self.assertIsNone(validator.root_fd)
+        with self.assertRaises(OSError) as caught:
+            os.fstat(opened[0])
+        self.assertEqual(caught.exception.errno, errno.EBADF)
 
     @unittest.skipUnless(validate_toolkit.FD_WALK, "no descriptor-relative walk here")
     def test_root_swapped_for_a_link_is_not_audited(self):
@@ -4746,6 +4859,9 @@ class InternalErrorCase(FixtureBase):
         accesses = {
             "open": lambda: open(str(path), "rb").close(),
             "read_text": lambda: path.read_text(encoding="utf-8"),
+            "read_bytes": path.read_bytes,
+            "Path.open": lambda: path.open("rb").close(),
+            "io.open": lambda: io.open(str(path), "rb").close(),
             "os.open": lambda: opened(path),
             "stat": lambda: os.stat(str(link)),
             "lstat": lambda: os.lstat(str(path)),
@@ -4763,6 +4879,49 @@ class InternalErrorCase(FixtureBase):
                     access()
         with self.no_outside_access():  # the link itself may be inspected
             os.lstat(str(link))
+
+    def test_failed_outside_lookup_through_a_link_is_detected(self):
+        """Control: a lookup that fails outside is noticed as well."""
+        external = self.outside("linked/SKILL.md")
+        external.write_text("x\n", encoding="utf-8")
+        self.symlink(".claude/skills/linked", external.parent)
+        self.symlink(".claude/skills/dangling", external.parent / "gone")
+        skills = self.fixture / ".claude" / "skills"
+        missing = skills / "linked" / "gone.md"
+        dangling = skills / "dangling"
+
+        def below_descriptor(name, **kwargs):
+            fd = os.open(str(skills), os.O_RDONLY)
+            try:
+                os.stat(name, dir_fd=fd, **kwargs)
+            finally:
+                os.close(fd)
+
+        lookups = {
+            "stat": lambda: os.stat(str(missing)),
+            "lstat": lambda: os.lstat(str(missing)),
+            "stat of a Path": lambda: os.stat(missing),
+            "below a missing directory": lambda: os.lstat(str(missing / "x")),
+            "scandir": lambda: os.scandir(str(missing)),
+            "dangling link": lambda: os.stat(str(dangling)),
+            "below a dangling link": lambda: os.lstat(str(dangling / "x"))}
+        if validate_toolkit.FD_WALK:
+            lookups["stat dir_fd"] = lambda: below_descriptor("linked/gone.md")
+            lookups["lstat dir_fd"] = lambda: below_descriptor(
+                "linked/gone.md", follow_symlinks=False)
+            lookups["dangling dir_fd"] = lambda: below_descriptor("dangling")
+        for name, lookup in lookups.items():
+            with self.subTest(lookup=name), self.assertRaises(AssertionError):
+                with self.no_outside_access():
+                    with self.assertRaises(FileNotFoundError):
+                        lookup()
+        with self.no_outside_access():  # links and missing names inside
+            os.lstat(str(dangling))
+            for inside in (skills / "gone.md", skills / "gone" / "x"):
+                with self.assertRaises(FileNotFoundError):
+                    os.lstat(str(inside))
+                with self.assertRaises(FileNotFoundError):
+                    os.stat(str(inside))
 
     def test_deeply_nested_json_is_contained(self):
         self.write(MANIFEST, "[" * 200000)
