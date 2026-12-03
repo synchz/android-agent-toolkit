@@ -143,6 +143,16 @@ def plugin_block(text, name):
         shape.append('%s="%s"' % (variable, placeholder))
         placeholders.append(placeholder)
     block = checked(found[0][1], shape, placeholders)
+    for path in filter(None, ("APP", variable)):
+        # Empty is refused before "./" is added, and cd never gets a bare "-".
+        steps = [block.find(step % {"path": path}) for step in (
+            '[ -d "$%(path)s" ]',
+            'refuse "%(path)s is not a readable',
+            'case "$%(path)s" in /*) ;; *) %(path)s="./$%(path)s" ;; esac\n',
+            'cd -- "$%(path)s"')]
+        if -1 in steps or steps != sorted(steps):
+            raise ShapeError("%s is not checked, made explicit and entered "
+                             "in that order" % path)
     expected = ["claude " + (c % '"$CLONE"' if c == ADD else c)
                 for c in commands]
     lines = re.findall(r"^ *(claude .*?)(?: &&| \|\| \{)?$", block, re.M)
@@ -220,6 +230,15 @@ class ShapeTests(unittest.TestCase):
         self.assertTrue(found)
         for command in found:
             self.assertIn("--scope local", command)
+
+    def test_removed_path_prefix_is_reported(self):
+        for name, (_, variable, _, _) in PLUGIN_BLOCKS.items():
+            for path in filter(None, ("APP", variable)):
+                with self.subTest(name, path=path):
+                    changed = self.text.replace(
+                        '*) %s="./$%s" ;;' % (path, path), "*) ;;")
+                    with self.assertRaisesRegex(ShapeError, "in that order"):
+                        plugin_block(changed, name)
 
     def test_extra_plugin_command_is_reported(self):
         extra = self.text.replace("  claude plugin list ||",
@@ -316,7 +335,7 @@ class PluginBlockTests(BashTestCase):
         for name in ("marketplace.json", "plugin.json"):
             write(self.clone / ".claude-plugin" / name, "{}\n")
 
-    def run_block(self, name, app=None, clone=None, fail="", **env):
+    def run_block(self, name, app=None, clone=None, fail="", cwd=None, **env):
         block = plugin_block(self.text, name)
         block = block.replace(
             APP_PLACEHOLDER, str(self.app if app is None else app))
@@ -324,7 +343,7 @@ class PluginBlockTests(BashTestCase):
         if placeholder:
             block = block.replace(
                 placeholder, str(self.clone if clone is None else clone))
-        return self.run_bash(block, LOG=str(self.log), FAIL=fail, **env)
+        return self.run_bash(block, cwd, LOG=str(self.log), FAIL=fail, **env)
 
     def calls(self):
         if not self.log.exists():
@@ -401,6 +420,62 @@ class PluginBlockTests(BashTestCase):
                 result = self.run_block(name, clone="new clone")
                 self.assertEqual(result.returncode, 0)
                 self.assertEqual(self.calls(), self.expected(name))
+
+    def assert_hyphen_paths(self, name, hyphen_app, hyphen_clone):
+        """The bare relative path "-" is a directory, never $OLDPWD."""
+        # OLDPWD is valid as an app and as a clone, so that going there by
+        # mistake does not fail for another reason.
+        previous = self.base / "previous"
+        for part in ("marketplace.json", "plugin.json"):
+            write(previous / ".claude-plugin" / part, "{}\n")
+        parent = self.base / "parent"
+        app, clone = self.app, self.clone
+        arguments = {}
+        if hyphen_app:
+            app = parent / "-"
+            arguments["app"] = "-"
+        if hyphen_clone:
+            clone = parent / "-"
+            arguments["clone"] = "-"
+            for part in ("marketplace.json", "plugin.json"):
+                write(clone / ".claude-plugin" / part, "{}\n")
+        (parent / "-").mkdir(parents=True, exist_ok=True)
+        # Bash drops an inherited OLDPWD that is not a directory; this one is.
+        check = self.run_bash('printf %s "$OLDPWD"', parent,
+                              OLDPWD=str(previous))
+        self.assertEqual(check.stdout, str(previous))
+        self.log.unlink(missing_ok=True)
+        result = self.run_block(name, cwd=parent, OLDPWD=str(previous),
+                                **arguments)
+        expected = ["%s|%s" % (app, c % clone if c == ADD else c)
+                    for c in PLUGIN_BLOCKS[name][3]]
+        self.assertEqual(self.calls(), expected)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, "", ""))
+
+    def test_install_enters_an_app_named_hyphen(self):
+        self.assert_hyphen_paths("install", True, False)
+
+    def test_removal_enters_an_app_named_hyphen(self):
+        self.assert_hyphen_paths("removal", True, False)
+
+    def test_replacement_enters_an_app_named_hyphen(self):
+        self.assert_hyphen_paths("replacement", True, False)
+
+    def test_install_resolves_a_clone_named_hyphen(self):
+        self.assert_hyphen_paths("install", False, True)
+
+    def test_replacement_resolves_a_clone_named_hyphen(self):
+        self.assert_hyphen_paths("replacement", False, True)
+
+    def test_empty_path_is_refused_inside_a_valid_directory(self):
+        # "./" from an empty value would be the current directory.
+        for name in PLUGIN_BLOCKS:
+            with self.subTest(name, empty="app"):
+                self.assert_not_started(name, app="", cwd=self.app)
+            if PLUGIN_BLOCKS[name][2]:
+                with self.subTest(name, empty="clone"):
+                    self.assert_not_started(name, clone="", cwd=self.clone)
 
     def test_cdpath_does_not_redirect_the_app(self):
         decoy = self.base / "decoy"

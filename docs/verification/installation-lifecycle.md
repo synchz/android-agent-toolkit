@@ -132,14 +132,15 @@ process is started. Covered: the complete sequence and its working folder; a
 failure of each command in turn, after which no later command runs and the
 status is nonzero; an empty, missing or non-directory app path and a failing
 `cd`, with no command run; an empty, missing or incomplete clone, with no
-command run; a relative clone path; `CDPATH`. The documented recovery steps
-were not run.
+command run; a relative clone path; an app or clone given as the bare relative
+path `-`, with `OLDPWD` at another valid directory; `CDPATH`. The documented
+recovery steps were not run.
 
 ## Manual copy
 
 `scripts/test_installation_docs.py` runs the Bash blocks extracted from
 [../installation.md](../installation.md) against temporary directories.
-48 tests, the plugin block tests included, pass on Python 3.13 and on 3.11, on
+55 tests, the plugin block tests included, pass on Python 3.13 and on 3.11, on
 Linux with GNU `cp`. They cover
 the fixtures above, a second copy, only one destination present, dangling and
 live links, paths with spaces, removal keeping siblings, and removal followed
@@ -166,6 +167,10 @@ Findings, all fixed in the documented blocks:
    nonzero status.
 5. The PowerShell blocks used wildcard paths and did not check for reparse
    points. They now use `-LiteralPath` and refuse reparse points.
+
+Finding in the plugin blocks, also fixed: Bash treats `cd -- -` as `$OLDPWD`,
+so a directory named `-` passed the checks and the commands ran in another
+folder. The blocks now put `./` before a relative path.
 
 The PowerShell blocks were not run. Tests check their text only, so their
 behaviour on links, junctions and special characters is unverified.

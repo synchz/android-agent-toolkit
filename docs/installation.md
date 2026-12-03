@@ -33,6 +33,8 @@ APP="<path to your Android app repository>"
     [ -f "$TOOLKIT/.claude-plugin/plugin.json" ] &&
     [ -r "$TOOLKIT/.claude-plugin/plugin.json" ] ||
     refuse "TOOLKIT is not a readable toolkit clone."
+  case "$APP" in /*) ;; *) APP="./$APP" ;; esac
+  case "$TOOLKIT" in /*) ;; *) TOOLKIT="./$TOOLKIT" ;; esac
   CLONE=$(cd -- "$TOOLKIT" && pwd) || refuse "cannot enter TOOLKIT."
   cd -- "$APP" || refuse "cannot enter APP."
 
@@ -47,8 +49,9 @@ APP="<path to your Android app repository>"
 ```
 
 Both paths are checked first, and each command runs only if the one before it
-succeeded. The block runs in a subshell, so a refusal does not close your
-terminal, and it ends with a nonzero status on any refusal or failure.
+succeeded. A relative path gets a leading `./`, because `cd -- -` goes to the
+previous directory. The block runs in a subshell, so a refusal does not close
+your terminal, and it ends with a nonzero status on any refusal or failure.
 
 How it works:
 
@@ -95,6 +98,7 @@ APP="<path to your Android app repository>"
   refuse() { echo "Refused, no plugin command was run: $1" >&2; exit 1; }
   [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
     refuse "APP is not a readable directory."
+  case "$APP" in /*) ;; *) APP="./$APP" ;; esac
   cd -- "$APP" || refuse "cannot enter APP."
 
   claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local &&
@@ -142,6 +146,8 @@ APP="<path to your Android app repository>"
     [ -f "$TOOLKIT_NEW/.claude-plugin/plugin.json" ] &&
     [ -r "$TOOLKIT_NEW/.claude-plugin/plugin.json" ] ||
     refuse "TOOLKIT_NEW is not a readable toolkit clone."
+  case "$APP" in /*) ;; *) APP="./$APP" ;; esac
+  case "$TOOLKIT_NEW" in /*) ;; *) TOOLKIT_NEW="./$TOOLKIT_NEW" ;; esac
   CLONE=$(cd -- "$TOOLKIT_NEW" && pwd) || refuse "cannot enter TOOLKIT_NEW."
   cd -- "$APP" || refuse "cannot enter APP."
 
