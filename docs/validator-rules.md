@@ -5,7 +5,8 @@ below. The IDs are stable: an ID is never renumbered or reused, and a retired ID
 stays reserved. The default text format prints one line for each finding and
 ends it with the rule ID, showing control characters and line breaks as escapes.
 `--format json` prints one JSON document with the same findings sorted by path,
-rule ID, severity and message. In the paths and messages of that document a
+rule ID, severity and message; its schema is described in
+[schemas.md](schemas.md). In the paths and messages of that document a
 literal backslash is doubled (`\\`), then an undecodable file name byte becomes
 the literal text `\xNN` (two lowercase hex digits) and any other lone surrogate
 becomes the literal text `\uXXXX`. These are the decoded JSON strings, so a name

@@ -23,6 +23,7 @@ separate is recorded in
   `.claude/agents/<name>.md` that a consumer installs.
 - Text under `templates/` that a consumer merges into their own files.
 - The validator and its tests under `scripts/`.
+- The JSON output schemas and their examples under `schemas/`.
 - Public documentation under `docs/`, including decisions and verification
   records.
 - Repository files: `README.md`, `.claude/CLAUDE.md` (maintainer

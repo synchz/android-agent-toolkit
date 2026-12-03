@@ -1,0 +1,20 @@
+{
+  "checks": [
+    {
+      "detail": "version 3.13.5, minimum 3.11",
+      "id": "python",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "not found on PATH; needed for plugin use",
+      "id": "claude",
+      "required": true,
+      "status": "MISSING"
+    }
+  ],
+  "hostname": "example",
+  "ok": false,
+  "schemaVersion": 1,
+  "tool": "aat doctor"
+}
