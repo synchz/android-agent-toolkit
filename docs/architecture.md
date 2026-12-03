@@ -117,8 +117,11 @@ No such project has been generated yet.
 ```
 python scripts/validate_toolkit.py            # validate this repository
 python scripts/validate_toolkit.py --root DIR # validate another copy
-python scripts/test_validate_toolkit.py       # fixture tests
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
 ```
+
+The third command is the documented test suite. The other local checks,
+including Ruff, are in [ci.md](ci.md).
 
 Exit code 0 means no structural errors, 1 means errors were listed, 2 means
 the root directory was not found.

@@ -26,10 +26,12 @@ separate is recorded in
 - The JSON output schemas and their examples under `schemas/`.
 - Public documentation under `docs/`, including decisions and verification
   records.
-- Repository files: `README.md`, `.claude/CLAUDE.md` (maintainer
-  instructions for this repository), `.claude-plugin/plugin.json`,
-  `.claude-plugin/marketplace.json`, `LICENSE`,
-  `NOTICE`, `.gitignore`.
+- Repository files: `README.md`, `CONTRIBUTING.md`, `.claude/CLAUDE.md`
+  (maintainer instructions for this repository),
+  `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`,
+  `LICENSE`, `NOTICE`, `.gitignore`, `.gitattributes`, `ruff.toml`, and
+  the CI workflow under `.github/workflows/`. `ruff.toml` configures a
+  developer and CI lint tool; `scripts/*.py` never import Ruff.
 - Product-facing hooks or settings, once a capability needs one. None exist
   today. Adding the first one is a deliberate change to this page and to the
   validator, not something to slip in with other work.
@@ -89,12 +91,14 @@ A contributor needs only a clone of this repository and Python 3.11 or newer.
 git clone <toolkit-url>
 cd android-agent-toolkit
 python scripts/validate_toolkit.py
-python scripts/test_validate_toolkit.py
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
 ```
 
 Use `py` in place of `python` on Windows if that is how Python is installed.
-No private repository, account, token, environment variable or network
-access is needed, and no third-party package is installed. Validating a git
+The other local checks, including Ruff, are in [ci.md](ci.md). Ruff is not
+required to run the suite or the validator. No private repository, account,
+token, environment variable or network access is needed, and no third-party
+package is installed to run those two commands. Validating a git
 checkout needs git 2.45 or newer, because the validator passes
 `--no-lazy-fetch` to its git reads. An exported archive or plain directory
 needs no git; the structural checks also work on an unpacked archive.

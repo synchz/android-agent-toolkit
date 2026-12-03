@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2 December 2026
+Last updated: 3 December 2026
 
 **Toolkit implemented; Android generation not yet verified.**
 
@@ -10,12 +10,14 @@ Last updated: 2 December 2026
 |---|---|---|---|
 | `android-select-architecture` skill | Yes | Invoked through the local plugin in three temporary workspaces, stopped at the decision; see [verification/skill-architecture-selection.md](verification/skill-architecture-selection.md) | No |
 | `android-architect` agent | Yes: toolkit validator requires read-only tools | Invoked through the local plugin in three temporary workspaces, read-only, no application file changed in the tested workspaces; see [verification/agent-architect-readonly.md](verification/agent-architect-readonly.md) | No |
-| Manual installation steps | Not applicable | Not carried out | Not carried out |
+| Manual installation steps | Bash copy and removal blocks tested against temporary directories in `scripts/test_installation_docs.py`, failure paths included; PowerShell text checked, not run | Not carried out | Not carried out |
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary); stable rule IDs and JSON output, see [verification/structural-validator.md](verification/structural-validator.md) and [validator-rules.md](validator-rules.md) | Not applicable | Not applicable |
 | Command line (`scripts/aat.py`) | Fixture tests in `scripts/test_aat.py`; stub `claude` only, see [cli.md](cli.md) | Not applicable | Not applicable |
 | JSON output schemas (`schemas/`) | Contract tests in `scripts/test_schemas.py`, see [schemas.md](schemas.md) | Not applicable | Not applicable |
+| Test suite and CI (`.github/workflows/ci.yml`) | One suite command, run locally on Python 3.11 and 3.13; no GitHub Actions run recorded yet, see [ci.md](ci.md) | Not applicable | Not applicable |
 | Plugin manifest (`.claude-plugin/plugin.json`) and local marketplace (`.claude-plugin/marketplace.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
 | Local plugin install (clean consumer workspace) | Not applicable | Discovery only, Claude Code 2.1.332, clean workspace; no invocation | No |
+| Local plugin install, removal, replacement and rollback | Documented blocks tested with a stub `claude` in `scripts/test_installation_docs.py` | No: CLI listing only, Claude Code 2.1.332, Linux, local scope, no session; see [verification/installation-lifecycle.md](verification/installation-lifecycle.md) | No |
 | Plugin loading (scratch copies, not this repository) | Not applicable | Discovery only, Claude Code 2.1.332; no invocation | Not applicable |
 
 - **Structurally valid** means `scripts/validate_toolkit.py` exits 0. It says
@@ -29,6 +31,14 @@ Last updated: 2 December 2026
   [verification/agent-architect-readonly.md](verification/agent-architect-readonly.md)).
 - **Verified in Android** means a consumer project produced with the asset
   built and ran with recorded results. No consumer project exists yet.
+
+The suite command, which includes `scripts.test_installation_docs`, is:
+
+```
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+```
+
+CI and the other local checks are in [ci.md](ci.md).
 
 Commands, exit codes and environment are in
 [verification/bootstrap.md](verification/bootstrap.md). The boundary audit is

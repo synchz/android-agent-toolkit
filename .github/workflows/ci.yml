@@ -1,0 +1,51 @@
+# Deterministic checks only. The same commands are documented in docs/ci.md;
+# change both together.
+name: ci
+
+on:
+  pull_request:
+    branches: [beta, main]
+  push:
+    branches: [beta, main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # Runs: ruff check --no-cache .
+      - name: Lint
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89  # v4.1.0
+        with:
+          version: "0.17.6"
+          args: check --no-cache
+          src: "."
+
+      # Without a suitable git, the git-backed tests would skip and look green.
+      - name: Require the git the tests need
+        run: python -c "from scripts.test_validate_toolkit import HAS_GIT; raise SystemExit(not HAS_GIT)"
+
+      - name: Test suite
+        run: python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+
+      - name: Validator (text)
+        run: python scripts/validate_toolkit.py
+
+      - name: Validator (JSON)
+        run: python scripts/validate_toolkit.py --format json

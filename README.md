@@ -76,6 +76,13 @@ How the skill, the agent and your Claude session relate is described in
   is for toolkit maintainers.
 
 Contributors: branching and review rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+Run the whole test suite from the repository root with one command:
+
+```
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+```
+
+The other checks, the Ruff version and the CI workflow are in [docs/ci.md](docs/ci.md).
 What belongs in this public repository and what stays private is described in
 [docs/repository-boundaries.md](docs/repository-boundaries.md).
 
