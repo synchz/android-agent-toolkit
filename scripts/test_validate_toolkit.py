@@ -2601,6 +2601,111 @@ class BoundaryCase(FixtureBase):
                         self.assertNotIn(self._tmp.name,
                                          out.getvalue() + err.getvalue())
 
+    def late_failure_rules(self, by_fd, *patches):
+        """(ruleId, path) pairs of a JSON run under patches, which must exit 1
+        and must not print the temporary directory."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(validate_toolkit, "FD_WALK", by_fd))
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(scrubbed_git_environ())
+            stack.enter_context(contextlib.redirect_stdout(out))
+            stack.enter_context(contextlib.redirect_stderr(err))
+            code = validate_toolkit.main(
+                ["--root", str(self.fixture), "--format", "json"])
+        self.assertEqual(code, 1)
+        self.assertNotIn(self._tmp.name, out.getvalue() + err.getvalue())
+        return [(d["ruleId"], d["path"]) for d in json_findings(out.getvalue())]
+
+    def test_skills_unlistable_in_the_distributable_pass_is_reported(self):
+        skills = ".claude/skills"
+        real_scandir = os.scandir
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            # The second case fails check_skills too, which reports it first.
+            for hooked in ("check_distributable", "check_skills"):
+                with self.subTest(by_fd=by_fd, hooked=hooked):
+                    sealed = os.stat(str(self.fixture / skills))
+                    real_check = getattr(validate_toolkit.Validator, hooked)
+                    failing, failed = [], []
+
+                    def scandir(target):
+                        if failing and os.path.samestat(os.stat(target), sealed):
+                            failed.append(target)
+                            raise PermissionError(13, "Permission denied",
+                                                  str(self.fixture))
+                        return real_scandir(target)
+
+                    def check(validator):
+                        failing.append(True)
+                        return real_check(validator)
+
+                    rules = self.late_failure_rules(
+                        by_fd,
+                        mock.patch.object(validate_toolkit.os, "scandir", scandir),
+                        mock.patch.object(validate_toolkit.Validator, hooked, check))
+                    self.assertTrue(failed)
+                    self.assertEqual([r for r in rules if r[0] == "AAT-STRUCT-004"],
+                                     [("AAT-STRUCT-004", skills)])
+                    if hooked == "check_distributable":
+                        self.assertEqual(rules, [("AAT-STRUCT-004", skills)])
+
+    def test_link_made_after_check_links_is_reported_by_distributable(self):
+        skill = ".claude/skills/android-select-architecture"
+        # Where the swap happens: after the link audit, just before the
+        # distributable pass, or just after a skills listing in that pass.
+        cases = ((skill + "/local", "check_links"),
+                 (skill + "/local/deep", "check_links"),
+                 (skill + "/local", "check_distributable"),
+                 (".claude/agents/local", "check_distributable"),
+                 (skill, "list_directories"),
+                 (".claude/skills", "refused listing"))
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for relative, moment in cases:
+                with self.subTest(by_fd=by_fd, relative=relative, moment=moment):
+                    self.tearDown()
+                    self.setUp()
+                    external = self.outside("dir/inner.md")
+                    external.write_text("x\n", encoding="utf-8")
+                    self.symlink("probe", external.parent)  # or skip
+                    (self.fixture / "probe").unlink()
+                    path = self.fixture / relative
+                    path.mkdir(parents=True, exist_ok=True)
+                    listing = moment in ("list_directories", "refused listing")
+                    owner = (validate_toolkit if listing
+                             else validate_toolkit.Validator)
+                    name = "list_directories" if listing else moment
+                    before = moment in ("check_distributable", "refused listing")
+                    real = getattr(owner, name)
+                    calls = []
+
+                    def hook(*args):
+                        calls.append(name)
+                        # check_skills makes the first listing.
+                        swap = len(calls) == (2 if listing else 1)
+                        result = None if before and swap else real(*args)
+                        if swap:
+                            path.rename(Path(self._tmp.name) / "moved")
+                            os.symlink(str(external.parent), str(path),
+                                       target_is_directory=True)
+                        return real(*args) if before and swap else result
+
+                    with self.no_outside_access():
+                        rules = self.late_failure_rules(
+                            by_fd, mock.patch.object(owner, name, hook))
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(rules, [("AAT-STRUCT-011", relative)])
+
+    def test_link_reported_by_check_links_is_not_repeated_by_distributable(self):
+        external = self.outside("dir/inner.md")
+        external.write_text("x\n", encoding="utf-8")
+        relative = ".claude/skills/android-select-architecture/local"
+        self.symlink(relative, external.parent)
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            with self.subTest(by_fd=by_fd):
+                self.assertEqual(self.late_failure_rules(by_fd),
+                                 [("AAT-STRUCT-011", relative)])
+
 
 MANIFEST = ".claude-plugin/plugin.json"
 DROP = object()

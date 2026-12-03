@@ -919,6 +919,14 @@ def list_directories(root, start, root_fd=None):
                 os.close(target)
 
 
+def _unlistable_message(exc):
+    """Message for a directory whose listing raised exc; never holds a path."""
+    reason = exc.__class__.__name__
+    if exc.strerror:
+        reason += ": " + exc.strerror
+    return "directory cannot be listed (%s); the audit is incomplete" % reason
+
+
 def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
                   *, start="", root_fd=None):
     """Return (files, links): sorted POSIX paths relative to base, which is
@@ -953,12 +961,7 @@ def _lexical_walk(root, exclude=(), prune=(), problems=None, top_exclude=(),
             problems.append(found)
 
     def on_error(prefix, exc):
-        reason = exc.__class__.__name__
-        if exc.strerror:
-            reason += ": " + exc.strerror
-        problem(prefix.rstrip("/") or ".",
-                "directory cannot be listed (%s); the audit is "
-                "incomplete" % reason, "unlistable")
+        problem(prefix.rstrip("/") or ".", _unlistable_message(exc), "unlistable")
 
     def irregular(relative):
         problem(relative, "not a regular file (pipe, socket, device "
@@ -1331,18 +1334,20 @@ def publishable_files(root, root_fd=None):
 DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
 
 
-def distributable_files(root, prune=(), root_fd=None, problems=None):
+def distributable_files(root, prune=(), root_fd=None, problems=None, links=None):
     """Return sorted POSIX paths, relative to root, that a consumer copies,
     following the copy rules in docs/repository-boundaries.md exactly:
     DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
     directory and everything under .claude/agents/. Nothing is excluded
     inside those directories, so caches, .git and ignored files count.
-    Symbolic links are not followed; check_links reports them. Directories
+    Symbolic links are not followed. Directories
     named in prune (root-relative POSIX paths of recorded submodules) are not
     descended. root_fd is a descriptor of root when the caller holds one. root
     is then not resolved again, and RootReplaced is raised when root is not
     that directory. When problems is a list, the problem triples of the walks
-    are appended to it, with paths relative to root."""
+    and of listing the skills directory are appended to it, with paths relative
+    to root. When links is a list, the links the walks met, and the skills
+    directory when its listing is refused as a link, are appended likewise."""
     root = Path(root) if root_fd is not None else Path(root).resolve()
     _require_pinned_root(root, root_fd)
     found = []
@@ -1355,8 +1360,13 @@ def distributable_files(root, prune=(), root_fd=None, problems=None):
         try:
             starts += [".claude/skills/%s/" % name for name
                        in list_directories(root, ".claude/skills", root_fd)]
-        except (OSError, PathRefused):
-            pass  # check_skills reports the unlistable directory
+        except PathRefused:  # became a link after the test above
+            if links is not None:
+                links.append(".claude/skills")
+        except OSError as exc:
+            if problems is not None:
+                problems.append((".claude/skills", _unlistable_message(exc),
+                                 "unlistable"))
     agents = root / ".claude" / "agents"
     if not _any_link(root, agents) and agents.is_dir():
         starts.append(".claude/agents/")
@@ -1365,12 +1375,16 @@ def distributable_files(root, prune=(), root_fd=None, problems=None):
             continue
         inner = {p[len(start):] for p in prune if p.startswith(start)}
         met = []
-        found += [start + name for name
-                  in _lexical_walk(root, (), inner, met,
-                                   start=start.rstrip("/"), root_fd=root_fd)[0]]
+        base = start.rstrip("/")
+        names, met_links = _lexical_walk(root, (), inner, met,
+                                         start=base, root_fd=root_fd)
+        found += [start + name for name in names]
         if problems is not None:
-            problems += [(start.rstrip("/") if relative == "." else start + relative,
+            problems += [(base if relative == "." else start + relative,
                           message, kind) for relative, message, kind in met]
+        if links is not None:
+            links += [base if relative == "." else start + relative
+                      for relative in met_links]
     _require_pinned_root(root, root_fd)
     return sorted(found)
 
@@ -1659,7 +1673,11 @@ class Validator:
         self.report_walk_problems(problems)
         self.links = sorted(found)
         self.unwalked = found | {relative for relative, _, _ in problems}
-        for relative in self.links:
+        self.report_links(self.links)
+
+    def report_links(self, links):
+        """One error for each distinct link path."""
+        for relative in sorted(set(links)):
             self.error(self.root / relative,
                        "symbolic link or submodule (link: not followed; use a "
                        "regular file or directory)", rule="AAT-STRUCT-011")
@@ -2395,12 +2413,16 @@ class Validator:
         # would include) plus index paths the same layout selects (catches a
         # staged file that is missing on disk).
         selected = {p for p in publishable if is_distributable_path(p)}
-        problems = []
+        problems, links = [], []
         copied = set(distributable_files(self.root, self.links, self.root_fd,
-                                         problems))
-        # What check_links could not walk is already reported.
+                                         problems, links))
+        # What check_links could not walk, or check_skills could not list, is
+        # already reported.
+        reported = self.unwalked.union(
+            d["path"] for d in self.diagnostics if d["ruleId"] == "AAT-STRUCT-004")
         self.report_walk_problems(found for found in problems
-                                  if found[0] not in self.unwalked)
+                                  if found[0] not in reported)
+        self.report_links(link for link in links if link not in self.links)
         for relative in sorted(selected | copied):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:

@@ -152,6 +152,8 @@ Links and the root:
 - `check_links` reports every link that the walk or the index shows with
   `AAT-STRUCT-011`. In tree mode this includes a link that only the first walk,
   the one that lists the files, met. It is not followed later in the run.
+  `check_distributable` reports in the same way a link that its own walk meets
+  and `check_links` did not report.
 - A `.git` entry that is a link is refused before git is run.
 - These checks cover the validator's own file access. Git is a separate program
   and can read its own configuration, and the repository of a linked work tree,
