@@ -43,6 +43,8 @@ mean the asset was invoked. See the limits at the end of the smoke record.
 | Default plugin layout (`skills/`, `agents/` at the plugin root) | Standard layout | Observed (loaded, named in answer) |
 | `--plugin-dir` | Session-only plugin, id `<name>@inline` | Observed with `plugin list` and `-p` |
 | Local-path marketplace | `marketplace add`, `install`, `uninstall`, `marketplace remove` | Observed, scope `local` only |
+| Replace or roll back a local-path plugin | Uninstall, `marketplace remove`, add another clone, install | Observed, scope `local` only (F01.11, see [verification/installation-lifecycle.md](verification/installation-lifecycle.md)) |
+| `claude plugin update` on a local-path plugin | Reports nothing to update and leaves the cached copy old | Observed with equal manifest versions (F01.11). Different versions: not run |
 | `claude -p` with `--plugin-dir` | Non-interactive run with a session plugin | Observed |
 | `claude plugin validate` | Manifest and component check | Observed. See the limits below |
 | Plugin namespacing | `<plugin>:<name>` for skills and agents | Observed in `Provides` and in answers |
@@ -97,7 +99,13 @@ were listed as read from their original folders.
 - **Uninstall leaves files.** After `uninstall` and `marketplace remove`, an
   empty versioned directory stayed in the plugin cache and the work
   directory's `.claude/settings.local.json` kept empty `enabledPlugins` and
-  `extraKnownMarketplaces`. Observed.
+  `extraKnownMarketplaces`. Observed. With the whole repository as the plugin
+  (F01.05, F01.11), the full cached copy stayed, marked `.orphaned_at`.
+  Observed. `marketplace remove --scope local` kept another marketplace entry
+  in the same settings file. Observed (F01.11).
+- **A local-path plugin follows its clone.** Moving the clone to another
+  revision changes the folder `plugin list` names, while the cached copy and
+  the recorded commit stay old. Observed (F01.11) without a session.
 - **Hooks under `--bare`.** Plugin hooks are documented as not running under
   `--bare`. The toolkit ships no hooks, so this does not affect it.
 - **`/plugin` in `-p` mode.** Interactive plugin commands are not available in
