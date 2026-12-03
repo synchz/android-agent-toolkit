@@ -1331,7 +1331,7 @@ def publishable_files(root, root_fd=None):
 DISTRIBUTED_TEMPLATE = "templates/consumer-claude-guidance.md"
 
 
-def distributable_files(root, prune=(), root_fd=None):
+def distributable_files(root, prune=(), root_fd=None, problems=None):
     """Return sorted POSIX paths, relative to root, that a consumer copies,
     following the copy rules in docs/repository-boundaries.md exactly:
     DISTRIBUTED_TEMPLATE, every file in each .claude/skills/<name>/
@@ -1341,7 +1341,8 @@ def distributable_files(root, prune=(), root_fd=None):
     named in prune (root-relative POSIX paths of recorded submodules) are not
     descended. root_fd is a descriptor of root when the caller holds one. root
     is then not resolved again, and RootReplaced is raised when root is not
-    that directory."""
+    that directory. When problems is a list, the problem triples of the walks
+    are appended to it, with paths relative to root."""
     root = Path(root) if root_fd is not None else Path(root).resolve()
     _require_pinned_root(root, root_fd)
     found = []
@@ -1363,9 +1364,13 @@ def distributable_files(root, prune=(), root_fd=None):
         if any(start.startswith(p + "/") or start == p + "/" for p in prune):
             continue
         inner = {p[len(start):] for p in prune if p.startswith(start)}
+        met = []
         found += [start + name for name
-                  in _lexical_walk(root, (), inner, start=start.rstrip("/"),
-                                   root_fd=root_fd)[0]]
+                  in _lexical_walk(root, (), inner, met,
+                                   start=start.rstrip("/"), root_fd=root_fd)[0]]
+        if problems is not None:
+            problems += [(start.rstrip("/") if relative == "." else start + relative,
+                          message, kind) for relative, message, kind in met]
     _require_pinned_root(root, root_fd)
     return sorted(found)
 
@@ -1631,6 +1636,14 @@ class Validator:
         return _lexical_walk(self.root, exclude, prune, root_fd=self.root_fd,
                              start="" if start == "." else start)
 
+    def report_walk_problems(self, problems):
+        """One error for each distinct _lexical_walk problem triple."""
+        for relative, message, kind in sorted(set(problems)):
+            if kind == "unlistable":
+                self.error(self.root / relative, message, rule="AAT-STRUCT-004")
+            else:
+                self.error(self.root / relative, message, rule="AAT-STRUCT-012")
+
     # -- individual checks -------------------------------------------------
 
     def check_links(self):
@@ -1643,11 +1656,7 @@ class Validator:
         found.update(_lexical_walk(self.root, (), set(self.file_set.links),
                                    problems, top_exclude={".git"},
                                    root_fd=self.root_fd)[1])
-        for relative, message, kind in sorted(set(problems)):
-            if kind == "unlistable":
-                self.error(self.root / relative, message, rule="AAT-STRUCT-004")
-            else:
-                self.error(self.root / relative, message, rule="AAT-STRUCT-012")
+        self.report_walk_problems(problems)
         self.links = sorted(found)
         self.unwalked = found | {relative for relative, _, _ in problems}
         for relative in self.links:
@@ -2386,8 +2395,13 @@ class Validator:
         # would include) plus index paths the same layout selects (catches a
         # staged file that is missing on disk).
         selected = {p for p in publishable if is_distributable_path(p)}
-        for relative in sorted(selected | set(distributable_files(
-                self.root, self.links, self.root_fd))):
+        problems = []
+        copied = set(distributable_files(self.root, self.links, self.root_fd,
+                                         problems))
+        # What check_links could not walk is already reported.
+        self.report_walk_problems(found for found in problems
+                                  if found[0] not in self.unwalked)
+        for relative in sorted(selected | copied):
             parts = relative.split("/")
             if parts[-1] in MAINTAINER_FILE_NAMES:
                 self.error(

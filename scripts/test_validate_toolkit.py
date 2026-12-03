@@ -331,6 +331,88 @@ class FixtureBase(unittest.TestCase):
                 mock.patch.object(os, "open", refusing(os.open)):
             yield
 
+    @contextlib.contextmanager
+    def no_outside_stat(self):
+        """Fail when a call that follows links reaches the outside directory."""
+        outside = os.path.realpath(str(Path(self._tmp.name) / "outside"))
+        touched = []
+
+        def spy(real):
+            def record(path, *args, **kwargs):
+                if os.path.realpath(str(path)).startswith(outside):
+                    touched.append(str(path))
+                return real(path, *args, **kwargs)
+            return record
+
+        with mock.patch.object(Path, "exists", spy(Path.exists)), \
+                mock.patch.object(Path, "is_file", spy(Path.is_file)), \
+                mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
+                mock.patch.object(Path, "read_text", spy(Path.read_text)), \
+                mock.patch("builtins.open", spy(open)), \
+                self.no_outside_open():
+            yield
+        self.assertEqual(touched, [])
+
+    @contextlib.contextmanager
+    def no_outside_open(self):
+        """Fail when os.open returns a descriptor of anything outside, however
+        it was named."""
+        real, opened = os.open, []
+
+        def opening(*args, **kwargs):
+            fd = real(*args, **kwargs)
+            opened.append(os.fstat(fd))
+            return fd
+
+        with mock.patch.object(validate_toolkit.os, "open", opening):
+            yield
+        # os.walk, not rglob: a caller may still be spying on Path methods.
+        outside = []
+        for current, _, names in os.walk(os.path.join(self._tmp.name, "outside")):
+            outside += [current] + [os.path.join(current, n) for n in names]
+        for path in outside:
+            info = os.lstat(path)
+            self.assertFalse([o for o in opened if os.path.samestat(o, info)],
+                             "opened %s" % os.path.basename(path))
+
+    @contextlib.contextmanager
+    def no_outside_access(self):
+        """no_outside_stat, and also fail when os.stat, os.lstat or os.scandir
+        reaches anything outside, by path or descriptor. Judged by identity, so
+        looking at a link itself is allowed."""
+        real_stat, real_lstat, real_scandir = os.stat, os.lstat, os.scandir
+        outside = []
+        for current, _, names in os.walk(os.path.join(self._tmp.name, "outside")):
+            outside += [real_lstat(current)] + [
+                real_lstat(os.path.join(current, n)) for n in names]
+        self.assertTrue(outside, "fixture precondition: nothing outside")
+        touched = []
+
+        def note(call, info):
+            if any(os.path.samestat(info, o) for o in outside):
+                touched.append(call)
+
+        def checked_stat(*args, **kwargs):
+            info = real_stat(*args, **kwargs)
+            note("stat", info)
+            return info
+
+        def checked_lstat(*args, **kwargs):
+            info = real_lstat(*args, **kwargs)
+            note("lstat", info)
+            return info
+
+        def checked_scandir(target="."):
+            note("scandir", real_stat(target))
+            return real_scandir(target)
+
+        with self.no_outside_stat(), \
+                mock.patch.object(os, "stat", checked_stat), \
+                mock.patch.object(os, "lstat", checked_lstat), \
+                mock.patch.object(os, "scandir", checked_scandir):
+            yield
+        self.assertEqual(touched, [])
+
     def assert_rejected(self, fragment):
         errors = self.errors()
         self.assertTrue(
@@ -2460,6 +2542,65 @@ class BoundaryCase(FixtureBase):
         self.assert_rejected(relative + ": would be copied with the asset but is not "
                              "in the publishable file set (distributable")
 
+    @unittest.skipUnless(HAS_GIT, "git that supports the validator's read options is not installed")
+    def test_distributable_directory_unlistable_after_check_links_is_reported(self):
+        skill = ".claude/skills/android-select-architecture"
+        real_scandir = os.scandir
+        real_links = validate_toolkit.Validator.check_links
+        for directory in (skill + "/local", skill + "/local/deep", skill,
+                          ".claude/agents"):
+            for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+                for moment in ("never", "late", "always"):
+                    with self.subTest(directory=directory, by_fd=by_fd,
+                                      moment=moment):
+                        self.tearDown()
+                        self.setUp()
+                        self.git_init()
+                        ignored = directory + "/cache.pyc"
+                        self.write(ignored, "x\n")
+                        self.assertNotIn(ignored, self.file_set().paths)
+                        sealed = os.stat(str(self.fixture / directory))
+                        failing = [True] if moment == "always" else []
+                        failed = []
+
+                        def scandir(target):
+                            if failing and os.path.samestat(os.stat(target), sealed):
+                                failed.append(target)
+                                raise PermissionError(13, "Permission denied",
+                                                      str(self.fixture))
+                            return real_scandir(target)
+
+                        def links(validator):
+                            real_links(validator)
+                            if moment == "late":
+                                failing.append(True)
+
+                        out, err = io.StringIO(), io.StringIO()
+                        with mock.patch.object(validate_toolkit, "FD_WALK", by_fd), \
+                                mock.patch.object(validate_toolkit.os, "scandir",
+                                                  scandir), \
+                                mock.patch.object(validate_toolkit.Validator,
+                                                  "check_links", links), \
+                                scrubbed_git_environ(), \
+                                contextlib.redirect_stdout(out), \
+                                contextlib.redirect_stderr(err):
+                            code = validate_toolkit.main(
+                                ["--root", str(self.fixture), "--format", "json"])
+                        self.assertEqual(code, 1)
+                        self.assertEqual(bool(failed), moment != "never")
+                        found = json_findings(out.getvalue())
+                        rules = [(d["ruleId"], d["path"]) for d in found]
+                        if moment == "never":
+                            self.assertIn(("AAT-STRUCT-097", ignored), rules)
+                            self.assertNotIn("AAT-STRUCT-004", [r for r, _ in rules])
+                            continue
+                        # Once, also when check_links already reported it.
+                        self.assertEqual([r for r in rules if r[0] == "AAT-STRUCT-004"],
+                                         [("AAT-STRUCT-004", directory)])
+                        self.assertNotIn(("AAT-STRUCT-097", ignored), rules)
+                        self.assertNotIn(self._tmp.name,
+                                         out.getvalue() + err.getvalue())
+
 
 MANIFEST = ".claude-plugin/plugin.json"
 DROP = object()
@@ -3389,50 +3530,6 @@ class LinkAndRootCase(FixtureBase):
     def findings(self):
         with scrubbed_git_environ():
             return validate_toolkit.validate_diagnostics(self.fixture)[0]
-
-    @contextlib.contextmanager
-    def no_outside_stat(self):
-        """Fail when a call that follows links reaches the outside directory."""
-        outside = os.path.realpath(str(Path(self._tmp.name) / "outside"))
-        touched = []
-
-        def spy(real):
-            def record(path, *args, **kwargs):
-                if os.path.realpath(str(path)).startswith(outside):
-                    touched.append(str(path))
-                return real(path, *args, **kwargs)
-            return record
-
-        with mock.patch.object(Path, "exists", spy(Path.exists)), \
-                mock.patch.object(Path, "is_file", spy(Path.is_file)), \
-                mock.patch.object(Path, "is_dir", spy(Path.is_dir)), \
-                mock.patch.object(Path, "read_text", spy(Path.read_text)), \
-                mock.patch("builtins.open", spy(open)), \
-                self.no_outside_open():
-            yield
-        self.assertEqual(touched, [])
-
-    @contextlib.contextmanager
-    def no_outside_open(self):
-        """Fail when os.open returns a descriptor of anything outside, however
-        it was named."""
-        real, opened = os.open, []
-
-        def opening(*args, **kwargs):
-            fd = real(*args, **kwargs)
-            opened.append(os.fstat(fd))
-            return fd
-
-        with mock.patch.object(validate_toolkit.os, "open", opening):
-            yield
-        # os.walk, not rglob: a caller may still be spying on Path methods.
-        outside = []
-        for current, _, names in os.walk(os.path.join(self._tmp.name, "outside")):
-            outside += [current] + [os.path.join(current, n) for n in names]
-        for path in outside:
-            info = os.lstat(path)
-            self.assertFalse([o for o in opened if os.path.samestat(o, info)],
-                             "opened %s" % os.path.basename(path))
 
     def make_swapped(self):
         """docs/swapped/victim.md, its twin outside and the swap actions."""
@@ -4502,14 +4599,65 @@ class InternalErrorCase(FixtureBase):
         self.assertNotIn("secret", out + err)
 
     def test_internal_error_in_check_links_still_follows_no_link(self):
+        marker = "Outside" + "Marker" + "Q7t2"
         external = self.outside("linked/SKILL.md")
-        external.write_text("not frontmatter\n", encoding="utf-8")
+        external.write_text("not frontmatter %s\n" % marker, encoding="utf-8")
         self.symlink(".claude/skills/linked", external.parent)
-        with mock.patch.object(validate_toolkit.Validator, "check_links",
-                               side_effect=RuntimeError("x")):
-            _, out, _ = self.run_main("--format", "json")
-        self.assertEqual([d for d in json_findings(out)
-                          if d["path"].startswith(".claude/skills/linked")], [])
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            with self.subTest(by_fd=by_fd), \
+                    mock.patch.object(validate_toolkit, "FD_WALK", by_fd), \
+                    mock.patch.object(validate_toolkit.Validator, "check_links",
+                                      side_effect=RuntimeError("x")) as failing:
+                with self.no_outside_access():
+                    code, out, err = self.run_main("--format", "json")
+                self.assertEqual(failing.call_count, 1)
+                self.assertEqual(code, 1)
+                self.assertEqual([d for d in json_findings(out) if d["path"]
+                                  .startswith(".claude/skills/linked")], [])
+                self.assertNotIn(marker, out + err)
+
+    def test_outside_access_through_a_link_is_detected(self):
+        """Control for the previous test: each kind of access is noticed."""
+        external = self.outside("linked/SKILL.md")
+        external.write_text("x\n", encoding="utf-8")
+        self.symlink(".claude/skills/linked", external.parent)
+        link = self.fixture / ".claude" / "skills" / "linked"
+        path = link / "SKILL.md"
+
+        def opened(target):
+            os.close(os.open(str(target), os.O_RDONLY))
+
+        def scanned():
+            with os.scandir(str(link)) as listing:
+                list(listing)
+
+        def below_descriptor(call):
+            fd = os.open(str(link.parent), os.O_RDONLY)
+            try:
+                call(fd)
+            finally:
+                os.close(fd)
+
+        accesses = {
+            "open": lambda: open(str(path), "rb").close(),
+            "read_text": lambda: path.read_text(encoding="utf-8"),
+            "os.open": lambda: opened(path),
+            "stat": lambda: os.stat(str(link)),
+            "lstat": lambda: os.lstat(str(path)),
+            "is_file": path.is_file,
+            "scandir": scanned}
+        if validate_toolkit.FD_WALK:
+            accesses["stat dir_fd"] = lambda: below_descriptor(
+                lambda fd: os.stat("linked/SKILL.md", dir_fd=fd))
+            accesses["open dir_fd"] = lambda: below_descriptor(
+                lambda fd: os.close(os.open("linked/SKILL.md", os.O_RDONLY,
+                                            dir_fd=fd)))
+        for name, access in accesses.items():
+            with self.subTest(access=name), self.assertRaises(AssertionError):
+                with self.no_outside_access():
+                    access()
+        with self.no_outside_access():  # the link itself may be inspected
+            os.lstat(str(link))
 
     def test_deeply_nested_json_is_contained(self):
         self.write(MANIFEST, "[" * 200000)
