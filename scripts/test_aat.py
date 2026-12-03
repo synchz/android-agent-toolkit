@@ -19,6 +19,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -518,6 +519,127 @@ class ExitCodeCase(CliBase):
                     "validate", "--root", self.fixture, "--format", fmt)
             self.assertEqual((code, err), (1, ""))
             self.assertIn("AAT-STRUCT-004", out)
+
+
+class SiblingCase(CliBase):
+    """The bundled modules are used whatever sys.path and sys.modules hold."""
+
+    MODULES = {"validate": "validate_toolkit", "doctor": "check_claude_code"}
+
+    def shadow(self, name):
+        """(directory, marker): a module that records its import and exits 99."""
+        path = self.tmp / "shadow"
+        path.mkdir(exist_ok=True)
+        marker = self.tmp / (name + ".imported")
+        (path / (name + ".py")).write_text(
+            "open(%r, 'w').close()\nraise SystemExit(99)\n" % str(marker),
+            encoding="utf-8")
+        return path, marker
+
+    def assert_bundled(self, command, name, env_extra, *later):
+        """The result equals that of a clean process; the shadow never ran."""
+        path, marker = self.shadow(name)
+        # env() drops every PYTHON* variable, so these are set after it.
+        clean = self.env(self.stub())
+        env = dict(clean, **env_extra)
+        env["PYTHONPATH"] = os.pathsep.join([str(path)] + [str(p) for p in later])
+        for fmt in FORMATS:
+            with self.subTest(format=fmt):
+                args = (command, "--root", self.fixture, "--format", fmt)
+                plain, done = self.aat(*args, env=clean), self.aat(*args, env=env)
+                self.assertFalse(marker.exists(), "the shadow was imported")
+                self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                 (0, plain.stdout, b""))
+
+    def assert_shadow_is_importable(self, name):
+        """Control: the shadow works, so its absence means something."""
+        path, marker = self.shadow(name)
+        env = dict(self.env(), PYTHONPATH=os.pathsep.join([str(path), str(SCRIPTS)]))
+        done = subprocess.run([sys.executable, "-B", "-c", "import " + name],
+                              capture_output=True, env=env, cwd=self.tmp)
+        self.assertEqual(done.returncode, 99, done.stderr)
+        self.assertTrue(marker.exists())
+
+    def test_shadow_control(self):
+        for name in self.MODULES.values():
+            self.assert_shadow_is_importable(name)
+
+    def test_shadow_validator_on_pythonpath_is_not_imported(self):
+        self.assert_bundled("validate", "validate_toolkit", {})
+
+    def test_shadow_checker_on_pythonpath_is_not_imported(self):
+        self.assert_bundled("doctor", "check_claude_code", {})
+
+    def test_shadow_validator_before_scripts_on_safe_path(self):
+        # PYTHONSAFEPATH: the script's directory is not put first by Python.
+        self.assert_bundled("validate", "validate_toolkit",
+                            {"PYTHONSAFEPATH": "1"}, SCRIPTS)
+
+    def test_shadow_checker_before_scripts_on_safe_path(self):
+        self.assert_bundled("doctor", "check_claude_code",
+                            {"PYTHONSAFEPATH": "1"}, SCRIPTS)
+
+    def test_shadow_before_later_scripts_in_process(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            path, marker = self.shadow(name)
+            others = [p for p in sys.path if p != str(SCRIPTS)]
+            with self.subTest(command=command), mock.patch.dict(sys.modules), \
+                    mock.patch.object(sys, "path", [str(path), str(SCRIPTS)] + others):
+                del sys.modules[name]
+                code, _, err = self.in_process(
+                    command, "--root", self.fixture, path=stub)
+                loaded = sys.modules[name].__file__
+            self.assertFalse(marker.exists(), "the shadow was imported")
+            self.assertEqual((code, err, loaded), (0, "", str(SCRIPTS / (name + ".py"))))
+
+    def test_wrongly_sourced_cached_module_is_not_used(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            elsewhere = types.ModuleType(name)
+            elsewhere.__file__ = str(self.shadow(name)[0] / (name + ".py"))
+            for label, cached in (("other file", elsewhere),
+                                  ("no file", types.ModuleType(name)),
+                                  ("blocked", None)):
+                with self.subTest(command=command, cached=label), \
+                        mock.patch.dict(sys.modules, {name: cached}):
+                    code, _, err = self.in_process(
+                        command, "--root", self.fixture, path=stub)
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertEqual(sys.modules[name].__file__,
+                                     str(SCRIPTS / (name + ".py")))
+
+    def test_bundled_cached_module_is_reused(self):
+        for module in (validate_toolkit, check_claude_code):
+            self.assertIs(aat._sibling(module.__name__), module)
+
+    def test_missing_bundled_module_does_not_fall_back(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            path, marker = self.shadow(name)
+            (self.fixture / "scripts" / (name + ".py")).unlink()
+            env = dict(self.env(stub), PYTHONPATH=str(path))
+            done = self.aat(command, "--root", self.fixture, env=env,
+                            script=self.fixture / "scripts" / "aat.py")
+            self.assertFalse(marker.exists(), "the shadow was imported")
+            self.assertEqual((done.returncode, done.stdout, done.stderr.splitlines()),
+                             (3, b"", [b"aat: internal error (ModuleNotFoundError)"]))
+
+    def test_failed_load_restores_the_cache(self):
+        path = self.outside("broken")
+        path.mkdir()
+        (path / "broken_sibling.py").write_text("1 / 0\n", encoding="utf-8")
+        previous = types.ModuleType("broken_sibling")
+        with mock.patch.object(aat, "SCRIPTS", path), \
+                mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch.dict(sys.modules):
+            with self.assertRaises(ZeroDivisionError):
+                aat._sibling("broken_sibling")
+            self.assertNotIn("broken_sibling", sys.modules)
+            sys.modules["broken_sibling"] = previous
+            with self.assertRaises(ZeroDivisionError):
+                aat._sibling("broken_sibling")
+            self.assertIs(sys.modules["broken_sibling"], previous)
 
 
 class SideEffectCase(CliBase):

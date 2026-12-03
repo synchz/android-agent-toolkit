@@ -19,7 +19,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -44,12 +44,42 @@ STATUSES = (OK, MISSING, UNSUPPORTED, UNVERIFIED, UNKNOWN)
 FAILING = (MISSING, UNSUPPORTED, UNKNOWN)  # exit 3 for a required check
 
 
+def _is_from(module, path):
+    """Whether a cached module was loaded from path."""
+    try:
+        return Path(module.__file__).resolve() == path.resolve()
+    except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
+        return False
+
+
 def _sibling(name):
-    """Import a module from this directory without writing a bytecode cache."""
+    """Load a module from this directory without writing a bytecode cache.
+
+    The file is named explicitly: neither the order of sys.path nor a module
+    of the same name cached from elsewhere may select another copy.
+    """
     sys.dont_write_bytecode = True
-    if str(SCRIPTS) not in sys.path:
+    if sys.path[:1] != [str(SCRIPTS)]:
         sys.path.insert(0, str(SCRIPTS))
-    return importlib.import_module(name)
+    path = SCRIPTS / (name + ".py")
+    if not path.is_file():
+        raise ModuleNotFoundError("No module named %r" % name, name=name)
+    missing = object()
+    cached = sys.modules.get(name, missing)
+    if _is_from(cached, path):
+        return cached
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        if cached is missing:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = cached
+        raise
+    return module
 
 
 # Version and parser
