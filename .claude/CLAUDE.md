@@ -101,17 +101,19 @@ which needs a signed-in Claude Code session.
   [CONTRIBUTING.md](../CONTRIBUTING.md). Do not reset, force-checkout or rewrite
   history.
 - Do not push, create remotes, merge, tag releases or publish anything unless
-  the user asks for that specific action. When a task assigns a feature, the
-  Contributor workflow below is the request for pushing that feature branch
-  and opening its pull request, and for nothing else in this list.
+  the user asks for that specific action. Naming a feature does not by itself
+  authorize pushing or opening a pull request; see Scope of a task below.
 
 ## Contributor workflow
 
 ### Scope of a task
 
-- A task that names one feature and its feature file is the request to create
-  that branch, commit, push that branch and open the pull request described
-  here, and nothing beyond it.
+- Implement only the assigned feature.
+- Create a branch and local commits when requested.
+- Push the feature branch and open its pull request only when the task
+  explicitly authorizes publication.
+- Authorization to open a pull request does not authorize merging, tagging or
+  releasing.
 
 ### Branch
 
@@ -147,12 +149,17 @@ which needs a signed-in Claude Code session.
   `python scripts/validate_toolkit.py`. Also run `ruff check --no-cache .` once
   the repository has a Ruff configuration (`ruff.toml`).
 - Run the full suite documented in [CONTRIBUTING.md](../CONTRIBUTING.md), and
-  every script listed under Validation above, once before opening the pull
-  request and again after each later revision. If the task says the full suite
-  is run separately, run only the targeted checks and list the full suite as
-  not run in the pull request.
-- Never report a check as passed unless it ran. Record the command, exit code,
-  Python version and the commit it ran on, and list what was not run.
+  every script listed under Validation above, before marking the pull request
+  ready for review.
+- When the full suite is run separately, open a draft pull request and list
+  the full suite as NOT RUN.
+- Repeat the required checks after every revision.
+- Do not mark the pull request ready or merge it until all required
+  verification is complete.
+- Never report a check as passed unless it ran. Record the command, exit code
+  and Python version, and list what was not run. Checks that run before a
+  commit apply to the tested tree (`git write-tree` after staging); report
+  them against the resulting commit only when its tree matches.
 - Live Claude Code or model runs happen only behind an explicit `--live` flag
   that is off by default, and never in CI. Report BLOCKED rather than pass
   when the session or authorization is missing.
@@ -175,12 +182,17 @@ which needs a signed-in Claude Code session.
 
 ### Pull request
 
-- Push only the feature branch. Write the body to a file outside the
-  repository, for example under `$TMPDIR`, and pass it to `gh`:
+- When publication is authorized, push only the feature branch. Write the
+  body to a file outside the repository, for example under `$TMPDIR`, and pass
+  it to `gh`:
 
   ```
   git push -u origin <branch>
-  gh pr create --base beta --head <branch> --title "<title>" \
+  gh pr create \
+    --draft \
+    --base beta \
+    --head <branch> \
+    --title "<title>" \
     --body-file <file>
   ```
 
@@ -193,12 +205,6 @@ which needs a signed-in Claude Code session.
     commit SHA each ran on, and a plain statement of what was not run.
   - **Limits**: what the pull request does not do.
 - Write plain factual prose. Make no claim without a run behind it.
-
-### Feature file
-
-- If the task names a feature file, change only its `Status:` line:
-  `in progress` when work starts, `in review (PR #<number>)` after the pull
-  request is open. Never write `merged` or `done`.
 
 ### After opening the pull request
 
