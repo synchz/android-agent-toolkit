@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Minimal command line for android-agent-toolkit. No Claude session needed.
+
+Usage:
+    python scripts/aat.py --version
+    python scripts/aat.py validate --root PATH [--format text|json]
+    python scripts/aat.py doctor --root PATH [--format text|json]
+
+Nothing is written, installed or fetched. Commands, statuses and exit codes
+are described in docs/cli.md.
+
+Exit codes:
+    0  success
+    1  validation findings indicate failure
+    2  invalid usage or configuration
+    3  missing prerequisite, or an execution or environment error
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+MINIMUM_PYTHON = (3, 11)
+SUPPORTED_PLATFORMS = ("Linux", "Darwin")
+FORMATS = ("text", "json")
+
+OK = "OK"
+MISSING = "MISSING"
+UNSUPPORTED = "UNSUPPORTED"
+UNVERIFIED = "UNVERIFIED"
+UNKNOWN = "UNKNOWN"
+STATUSES = (OK, MISSING, UNSUPPORTED, UNVERIFIED, UNKNOWN)
+FAILING = (MISSING, UNSUPPORTED, UNKNOWN)  # exit 3 for a required check
+
+
+def _is_from(module, path):
+    """Whether a cached module was loaded from path."""
+    try:
+        return Path(module.__file__).resolve() == path.resolve()
+    except (AttributeError, TypeError, ValueError, OSError, RuntimeError):
+        return False
+
+
+def _sibling(name):
+    """Load a module from this directory without writing a bytecode cache.
+
+    The file is named explicitly: neither the order of sys.path nor a module
+    of the same name cached from elsewhere may select another copy.
+    """
+    sys.dont_write_bytecode = True
+    if sys.path[:1] != [str(SCRIPTS)]:
+        sys.path.insert(0, str(SCRIPTS))
+    path = SCRIPTS / (name + ".py")
+    if not path.is_file():
+        raise ModuleNotFoundError("No module named %r" % name, name=name)
+    missing = object()
+    cached = sys.modules.get(name, missing)
+    if _is_from(cached, path):
+        return cached
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        if cached is missing:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = cached
+        raise
+    return module
+
+
+# Version and parser
+
+def _reject_constant(name):
+    raise ValueError("non-standard JSON constant")
+
+
+def toolkit_version():
+    """The version in the manifest of the toolkit holding this script, or
+    "unknown". Never read from --root."""
+    try:
+        manifest = SCRIPTS.parent / ".claude-plugin" / "plugin.json"
+        with open(manifest, encoding="utf-8") as handle:
+            data = json.load(handle, parse_constant=_reject_constant)
+    except (OSError, ValueError, RecursionError):
+        return "unknown"
+    version = data.get("version") if isinstance(data, dict) else None
+    # Anything that could not be printed as one plain line is unusable.
+    if (not isinstance(version, str) or not version
+            or not version.isascii() or not version.isprintable()):
+        return "unknown"
+    return version
+
+
+class _VersionAction(argparse.Action):
+    """Print the version unwrapped (argparse's own action reflows text)."""
+
+    def __init__(self, option_strings, dest, help=None):
+        super().__init__(option_strings, dest, nargs=0,
+                         default=argparse.SUPPRESS, help=help)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print("aat %s" % toolkit_version())
+        raise SystemExit(0)
+
+
+def _usage_message(message):
+    """Fixed text for an argparse error. Only text built from this parser's
+    own names is kept; a raw argument may be a private path."""
+    if message.startswith("the following arguments are required: "):
+        return message
+    if re.fullmatch(r"argument --[a-z]+: expected one argument", message):
+        return message
+    if message.startswith("argument --format: invalid choice"):
+        return "invalid --format value (choose from %s)" % ", ".join(FORMATS)
+    if message.startswith("argument COMMAND: invalid choice"):
+        return "unknown command"
+    if message.startswith("unrecognized arguments"):
+        return "unknown option or argument"
+    return "invalid usage"
+
+
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(**kwargs)
+        self.color = False  # Python 3.14 colours help by default
+
+    def error(self, message):
+        self.exit(2, "aat: usage error: %s (see --help)\n" % _usage_message(message))
+
+
+def build_parser():
+    parser = _Parser(
+        prog="aat",
+        description="Check the android-agent-toolkit from a terminal.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="usage of each command:\n"
+               "  aat validate --root PATH [--format text|json]\n"
+               "  aat doctor --root PATH [--format text|json]\n")
+    parser.add_argument("--version", action=_VersionAction,
+                        help="print the toolkit version and exit")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND",
+                                     required=True)
+    for name, handler, summary in (
+            ("validate", run_validate, "run the structural validator on a toolkit root"),
+            ("doctor", run_doctor, "report prerequisites without changing anything")):
+        command = commands.add_parser(name, help=summary, description=summary)
+        command.add_argument("--root", required=True, metavar="PATH",
+                             help="workspace root directory")
+        command.add_argument("--format", choices=FORMATS, default="text",
+                             help="output format (default: text)")
+        command.set_defaults(handler=handler)
+    return parser
+
+
+# Commands
+
+def root_problem(root):
+    """Why root is not a readable directory, or None. Links are followed."""
+    try:
+        # Not Path.is_dir(): on Python 3.14 it is False for an inaccessible root.
+        if not stat.S_ISDIR(os.stat(root).st_mode):
+            return "root is not a directory"
+        with os.scandir(root) as entries:
+            next(entries, None)
+    except FileNotFoundError:
+        return "root does not exist"
+    except NotADirectoryError:
+        return "root is not a directory"
+    except (OSError, ValueError):
+        return "root cannot be read"
+    return None
+
+
+def run_validate(args):
+    validator = _sibling("validate_toolkit")
+    # One argument, so a root that starts with a dash is not an option.
+    return validator.main(["--root=" + args.root, "--format", args.format])
+
+
+def _python_check():
+    version = tuple(sys.version_info[:3])
+    detail = "version %d.%d.%d, minimum %d.%d" % (version + MINIMUM_PYTHON)
+    return OK if version >= MINIMUM_PYTHON else UNSUPPORTED, detail
+
+
+def _platform_check():
+    system = platform.system()
+    if system in SUPPORTED_PLATFORMS:
+        return OK, "%s is supported" % system
+    return UNVERIFIED, "not a verified platform (verified: %s)" % (
+        ", ".join(SUPPORTED_PLATFORMS))
+
+
+def _git_check():
+    if shutil.which("git") is None:
+        return MISSING, "not found on PATH; needed to validate a git checkout"
+    return OK, "found on PATH"
+
+
+def _claude_check():
+    path = shutil.which("claude")
+    if path is None:
+        return MISSING, "not found on PATH; needed for plugin use"
+    unknown = UNKNOWN, "found on PATH, version could not be determined"
+    checker = _sibling("check_claude_code")
+    try:
+        result = subprocess.run(
+            [path, "--version"], shell=False, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=checker.TIMEOUT_SECONDS,
+            check=False)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return unknown  # UnicodeError is a ValueError
+    if result.returncode != 0:
+        return unknown
+    version = checker.parse_version(result.stdout)
+    if version is None or not version.isascii():
+        return unknown
+    if version in checker.TESTED_VERSIONS:
+        return OK, "found on PATH, version %s is tested" % version
+    return UNVERIFIED, "found on PATH, version %s is untested" % version
+
+
+def doctor_checks():
+    """The ordered checks. A bad root has already exited 2."""
+    results = (
+        ("python", True, _python_check()),
+        ("platform", False, _platform_check()),
+        ("root", True, (OK, "is a readable directory")),
+        ("git", False, _git_check()),
+        ("claude", True, _claude_check()),
+    )
+    return [{"id": name, "required": required, "status": status, "detail": detail}
+            for name, required, (status, detail) in results]
+
+
+def run_doctor(args):
+    checks = doctor_checks()
+    failed = [c for c in checks if c["required"] and c["status"] in FAILING]
+    if args.format == "json":
+        print(json.dumps({"schemaVersion": 1, "tool": "aat doctor",
+                          "ok": not failed, "checks": checks},
+                         indent=2, sort_keys=True, ensure_ascii=True))
+    else:
+        for check in checks:
+            print("%s %s %s (%s)" % (
+                check["id"], check["status"], check["detail"],
+                "required" if check["required"] else "not required"))
+        unverified = sum(c["status"] == UNVERIFIED for c in checks)
+        print("summary: %d required prerequisite(s) not met, %d unverified"
+              % (len(failed), unverified))
+    return 3 if failed else 0
+
+
+# Entry point
+
+def _run(argv):
+    args = build_parser().parse_args(argv)
+    problem = root_problem(args.root)
+    if problem is not None:
+        print("aat: %s" % problem, file=sys.stderr)
+        return 2
+    return args.handler(args)
+
+
+def _drop_unwritable_stdout():
+    """After a failed flush, stop the interpreter from failing again at exit
+    (it would print a second message and exit 120)."""
+    if sys.stdout is not sys.__stdout__:
+        return
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, sys.stdout.fileno())
+            os.close(null)
+        except (OSError, ValueError):
+            pass
+
+
+def main(argv=None) -> int:
+    try:
+        try:
+            return _run(argv)
+        finally:
+            sys.stdout.flush()
+    except Exception as exc:  # noqa: BLE001 - the documented failure guard
+        # The class name only: the text may hold a path or other private data.
+        print("aat: internal error (%s)" % exc.__class__.__name__, file=sys.stderr)
+        _drop_unwritable_stdout()
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

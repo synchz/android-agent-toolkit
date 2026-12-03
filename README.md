@@ -51,6 +51,7 @@ trial and check its output.
 | [`validate_toolkit.py`](scripts/validate_toolkit.py) | Maintainer script | Toolkit root | Exit 0 or a list of structural errors | Fixture tests, see the verification record |
 
 Use `--format json` for machine-readable validator output; see [docs/validator-rules.md](docs/validator-rules.md).
+Run `python scripts/aat.py validate --root .` or `doctor --root .` from a terminal; see [docs/cli.md](docs/cli.md).
 
 ## Workflow
 
