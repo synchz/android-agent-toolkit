@@ -70,8 +70,15 @@ Before merging, record the review verdict on the pull request, resolve all criti
 
 ## Before you open a PR
 
-- Run the validator from the repository root: `python scripts/validate_toolkit.py`
-- Run the unit tests: `python scripts/test_validate_toolkit.py`
+- Run the test suite from the repository root:
+
+  ```
+  python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+  ```
+
+- Run the validator: `python scripts/validate_toolkit.py`
+- The other checks, including the pinned Ruff command, are in
+  [docs/ci.md](docs/ci.md).
 - Use `py` in place of `python` on Windows if that is how Python is installed.
 - Target the branch for your branch type. Feature and fix PRs target `beta`.
   `release/*` and `hotfix/*` PRs target `main`. After a hotfix merges into
