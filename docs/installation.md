@@ -12,18 +12,43 @@ Evidence for each path is in [status.md](status.md).
 
 ## Plugin install (local clone)
 
-`$TOOLKIT` is a clean local clone of this repository. `$APP` is your Android
+`TOOLKIT` is a clean local clone of this repository. `APP` is your Android
 app repository. Add the marketplace from a clean clone: a working copy with
 untracked or ignored files has those files copied into the plugin cache too.
 Keep the clone in place while the plugin is installed, because the plugin
 loads from it.
 
 ```bash
-cd "$APP"
-claude plugin marketplace add "$TOOLKIT" --scope local
-claude plugin install android-agent-toolkit@android-agent-toolkit --scope local
-claude plugin list
+TOOLKIT="<path to android-agent-toolkit>"
+APP="<path to your Android app repository>"
+
+(
+  unset CDPATH
+  refuse() { echo "Refused, no plugin command was run: $1" >&2; exit 1; }
+  [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
+    refuse "APP is not a readable directory."
+  [ -d "$TOOLKIT" ] && [ -r "$TOOLKIT" ] && [ -x "$TOOLKIT" ] &&
+    [ -f "$TOOLKIT/.claude-plugin/marketplace.json" ] &&
+    [ -r "$TOOLKIT/.claude-plugin/marketplace.json" ] &&
+    [ -f "$TOOLKIT/.claude-plugin/plugin.json" ] &&
+    [ -r "$TOOLKIT/.claude-plugin/plugin.json" ] ||
+    refuse "TOOLKIT is not a readable toolkit clone."
+  CLONE=$(cd -- "$TOOLKIT" && pwd) || refuse "cannot enter TOOLKIT."
+  cd -- "$APP" || refuse "cannot enter APP."
+
+  claude plugin marketplace add "$CLONE" --scope local &&
+  claude plugin install android-agent-toolkit@android-agent-toolkit --scope local &&
+  claude plugin list || {
+    echo "A plugin command failed; the installation may be incomplete." >&2
+    echo "See 'If a plugin command fails'." >&2
+    exit 1
+  }
+)
 ```
+
+Both paths are checked first, and each command runs only if the one before it
+succeeded. The block runs in a subshell, so a refusal does not close your
+terminal, and it ends with a nonzero status on any refusal or failure.
 
 How it works:
 
@@ -63,14 +88,28 @@ documented here. Only Claude Code 2.1.332 was tested.
 Removal for the plugin path:
 
 ```bash
-claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
-claude plugin marketplace remove android-agent-toolkit --scope local
-claude plugin list
+APP="<path to your Android app repository>"
+
+(
+  unset CDPATH
+  refuse() { echo "Refused, no plugin command was run: $1" >&2; exit 1; }
+  [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
+    refuse "APP is not a readable directory."
+  cd -- "$APP" || refuse "cannot enter APP."
+
+  claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local &&
+  claude plugin marketplace remove android-agent-toolkit --scope local &&
+  claude plugin list || {
+    echo "A plugin command failed; the removal may be incomplete." >&2
+    echo "See 'If a plugin command fails'." >&2
+    exit 1
+  }
+)
 ```
 
 Always keep `--scope local`. Documented: without `--scope`, `marketplace
-remove` removes the marketplace from every settings scope. The form above was
-run, including with another marketplace entry in the same settings file, and
+remove` removes the marketplace from every settings scope. That command with
+`--scope local` was run, including with another marketplace entry in the same settings file, and
 that entry was kept.
 
 Leftovers observed after removal:
@@ -84,23 +123,68 @@ Leftovers observed after removal:
 
 ### Updating and rolling back the plugin
 
-Use a separate clean clone of the revision you want, `$TOOLKIT_NEW`, and
-replace the plugin:
+Use a separate clean clone of the revision you want, `TOOLKIT_NEW`. Keep the
+old clone, unchanged, until the replacement has succeeded and you have checked
+it: it is what you recover from. Replace the plugin:
 
 ```bash
-cd "$APP"
-claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
-claude plugin marketplace remove android-agent-toolkit --scope local
-claude plugin marketplace add "$TOOLKIT_NEW" --scope local
-claude plugin install android-agent-toolkit@android-agent-toolkit --scope local
-claude plugin list
+TOOLKIT_NEW="<path to a clean clone of the revision you want>"
+APP="<path to your Android app repository>"
+
+(
+  unset CDPATH
+  refuse() { echo "Refused, no plugin command was run: $1" >&2; exit 1; }
+  [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
+    refuse "APP is not a readable directory."
+  [ -d "$TOOLKIT_NEW" ] && [ -r "$TOOLKIT_NEW" ] && [ -x "$TOOLKIT_NEW" ] &&
+    [ -f "$TOOLKIT_NEW/.claude-plugin/marketplace.json" ] &&
+    [ -r "$TOOLKIT_NEW/.claude-plugin/marketplace.json" ] &&
+    [ -f "$TOOLKIT_NEW/.claude-plugin/plugin.json" ] &&
+    [ -r "$TOOLKIT_NEW/.claude-plugin/plugin.json" ] ||
+    refuse "TOOLKIT_NEW is not a readable toolkit clone."
+  CLONE=$(cd -- "$TOOLKIT_NEW" && pwd) || refuse "cannot enter TOOLKIT_NEW."
+  cd -- "$APP" || refuse "cannot enter APP."
+
+  claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local &&
+  claude plugin marketplace remove android-agent-toolkit --scope local &&
+  claude plugin marketplace add "$CLONE" --scope local &&
+  claude plugin install android-agent-toolkit@android-agent-toolkit --scope local &&
+  claude plugin list || {
+    echo "A plugin command failed; the replacement may be incomplete." >&2
+    echo "See 'If a plugin command fails'." >&2
+    exit 1
+  }
+)
 ```
 
 Check that "Read from" names the new clone. Start a new Claude Code session
-afterwards. To roll back, run the same commands with a clone of the older
-revision. Both directions were run.
+afterwards. To roll back, run the same block with a clone of the older
+revision. The `claude` commands were run in this order in both directions. The
+checks around them, and stopping on a failure, were tested with a stub
+`claude` only.
 
-Keep the old clone until the plugin has been uninstalled from it.
+### If a plugin command fails
+
+Read the command's own error, then, in the app directory, run
+`claude plugin list` and `claude plugin marketplace list` to see what is left.
+Do not rerun the replacement block when the plugin is no longer listed: its
+first command is the uninstall.
+
+- **The plugin is still listed.** After a failed uninstall, nothing was
+  replaced. After a failed final listing, check which clone "Read from" names.
+- **A replacement stopped after the uninstall.** Go back to the old clone:
+  1. If `android-agent-toolkit` is still a listed marketplace, run
+     `claude plugin marketplace remove android-agent-toolkit --scope local` in
+     the app directory. If that fails, stop and resolve its error first.
+  2. Run the install block at the top of this page with `TOOLKIT` set to the
+     old clone. Check that "Read from" names it.
+- **An installation stopped.** Resolve the error and run the install block
+  again.
+- **A removal stopped after the uninstall.** Run only the `marketplace remove`
+  command above.
+
+These recovery steps follow from the commands used; a real failed replacement
+was not run.
 
 Two things are not a full replacement:
 
@@ -135,7 +219,8 @@ both names. Pick one path per app.
 
 This section and the ones after it describe the manual-copy path. The Bash
 copy and removal blocks are run against temporary directories, on Linux, by
-`scripts/test_installation_docs.py`. The PowerShell blocks were not run. No
+`scripts/test_installation_docs.py`. The PowerShell blocks were not run; only
+their text is checked. No
 steps have been carried out against a real consumer project, and discovery
 after a manual copy was not run.
 
@@ -168,6 +253,12 @@ it works on its own. Installing only the agent is not supported.
    exists, stop and decide deliberately: keep yours, or back it up and
    replace it. Do not merge the two by hand.
 
+   `.claude`, `.claude/skills` and `.claude/agents` in your app must be real
+   folders or absent. Installing or removing through a symbolic link, a
+   directory junction or another reparse point is not supported: it could
+   change files outside your app. The blocks below refuse it. Some cloud-sync
+   folders are reparse points and are refused too.
+
    Also check your user-level folders, `~/.claude/skills/` and
    `~/.claude/agents/`, for the same names. A same-named asset there can make
    it unclear which one Claude Code uses.
@@ -177,19 +268,75 @@ it works on its own. Installing only the agent is not supported.
 Set both paths explicitly. Run from anywhere.
 
 ```powershell
-$Toolkit = "<path to android-agent-toolkit>"
-$App     = "<path to your Android app repository>"
+$Toolkit = '<path to android-agent-toolkit>'
+$App     = '<path to your Android app repository>'
 
-$SkillDst = Join-Path $App ".claude\skills\android-select-architecture"
-$AgentDst = Join-Path $App ".claude\agents\android-architect.md"
+& {
+    $ErrorActionPreference = "Stop"
 
-if ((Test-Path $SkillDst) -or (Test-Path $AgentDst)) {
-    Write-Error "Destination already exists. Resolve the conflict before installing."
-} else {
-    New-Item -ItemType Directory -Force (Join-Path $App ".claude\skills") | Out-Null
-    New-Item -ItemType Directory -Force (Join-Path $App ".claude\agents") | Out-Null
-    Copy-Item -Recurse (Join-Path $Toolkit ".claude\skills\android-select-architecture") $SkillDst
-    Copy-Item (Join-Path $Toolkit ".claude\agents\android-architect.md") $AgentDst
+    function Get-Entry($Folder, $Name) {
+        if (Test-Path -LiteralPath $Folder -PathType Container) {
+            Get-ChildItem -LiteralPath $Folder -Force |
+                Where-Object { $_.Name -eq $Name }
+        }
+    }
+    function Test-Reparse($Item) {
+        [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    }
+
+    $Root = Get-Item -LiteralPath $App -Force
+    if ($Root -isnot [IO.DirectoryInfo]) { throw "App is not a directory." }
+    $Claude = Join-Path $Root.FullName ".claude"
+    $Skills = Join-Path $Claude "skills"
+    $Agents = Join-Path $Claude "agents"
+    foreach ($Pair in @(@($Root.FullName, ".claude"), @($Claude, "skills"),
+                        @($Claude, "agents"))) {
+        $Entry = Get-Entry $Pair[0] $Pair[1]
+        if ($Entry -and (Test-Reparse $Entry)) {
+            throw "Refused: $($Entry.FullName) is a link, junction or reparse point."
+        }
+        if ($Entry -and -not $Entry.PSIsContainer) {
+            throw "Refused: $($Entry.FullName) is not a directory."
+        }
+    }
+    $SkillDst = Join-Path $Skills "android-select-architecture"
+    $AgentDst = Join-Path $Agents "android-architect.md"
+
+    $Source = Get-Item -LiteralPath $Toolkit -Force
+    if ($Source -isnot [IO.DirectoryInfo]) { throw "Toolkit is not a directory." }
+    $SkillSrc = Join-Path $Source.FullName ".claude\skills\android-select-architecture"
+    $AgentSrc = Join-Path $Source.FullName ".claude\agents\android-architect.md"
+    if (-not (Test-Path -LiteralPath (Join-Path $SkillSrc "SKILL.md") -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $AgentSrc -PathType Leaf)) {
+        throw "Toolkit does not contain both assets. Nothing was changed."
+    }
+    if ((Get-Entry $Skills "android-select-architecture") -or
+        (Get-Entry $Agents "android-architect.md")) {
+        throw "Destination already exists. Resolve the conflict before installing."
+    }
+
+    $Started = @()
+    try {
+        [IO.Directory]::CreateDirectory($Skills) | Out-Null
+        [IO.Directory]::CreateDirectory($Agents) | Out-Null
+        $Started += $SkillDst
+        Copy-Item -LiteralPath $SkillSrc -Destination $SkillDst -Recurse
+        $Started += $AgentDst
+        Copy-Item -LiteralPath $AgentSrc -Destination $AgentDst
+        if (-not (Test-Path -LiteralPath (Join-Path $SkillDst "SKILL.md") -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $AgentDst -PathType Leaf)) {
+            throw "The copied files are not at the destination."
+        }
+    } catch {
+        Write-Warning "Copy failed: $_"
+        Write-Warning "Removing what this attempt created: $Started"
+        foreach ($Path in $Started) {
+            if (Test-Path -LiteralPath $Path) {
+                Remove-Item -LiteralPath $Path -Recurse -Force
+            }
+        }
+        throw "Installation incomplete. Check both destinations before retrying."
+    }
 }
 ```
 
@@ -199,23 +346,52 @@ if ((Test-Path $SkillDst) -or (Test-Path $AgentDst)) {
 TOOLKIT="<path to android-agent-toolkit>"
 APP="<path to your Android app repository>"
 
+SKILL_SRC="$TOOLKIT/.claude/skills/android-select-architecture"
+AGENT_SRC="$TOOLKIT/.claude/agents/android-architect.md"
 SKILL_DST="$APP/.claude/skills/android-select-architecture"
 AGENT_DST="$APP/.claude/agents/android-architect.md"
 
-if [ -e "$SKILL_DST" ] || [ -L "$SKILL_DST" ] ||
-   [ -e "$AGENT_DST" ] || [ -L "$AGENT_DST" ]; then
-  echo "Destination already exists. Resolve the conflict before installing." >&2
-else
-  mkdir -p "$APP/.claude/skills" "$APP/.claude/agents"
-  cp -R "$TOOLKIT/.claude/skills/android-select-architecture" "$SKILL_DST"
-  cp "$TOOLKIT/.claude/agents/android-architect.md" "$AGENT_DST"
-fi
+(
+  fail() { echo "$1" >&2; exit 1; }
+  refuse() { fail "Refused, nothing was changed: $1"; }
+  undo() {
+    rm -rf -- "$@" &&
+      fail "Copy failed. What this attempt copied was removed."
+    fail "Copy failed, installation incomplete. Inspect, then delete: $*"
+  }
+  [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
+    refuse "APP is not a readable directory."
+  [ -d "$TOOLKIT" ] && [ -d "$SKILL_SRC" ] && [ -f "$SKILL_SRC/SKILL.md" ] ||
+    refuse "the skill is missing from TOOLKIT."
+  [ -f "$AGENT_SRC" ] || refuse "the agent is missing from TOOLKIT."
+  for DIR in "$APP/.claude" "$APP/.claude/skills" "$APP/.claude/agents"; do
+    [ ! -L "$DIR" ] || refuse "$DIR is a symbolic link."
+    [ ! -e "$DIR" ] || [ -d "$DIR" ] || refuse "$DIR is not a directory."
+  done
+  if [ -e "$SKILL_DST" ] || [ -L "$SKILL_DST" ] ||
+     [ -e "$AGENT_DST" ] || [ -L "$AGENT_DST" ]; then
+    fail "Destination already exists. Resolve the conflict before installing."
+  fi
+
+  mkdir -p "$APP/.claude/skills" "$APP/.claude/agents" ||
+    fail "Cannot create the destination folders. No asset was copied."
+  cp -R "$SKILL_SRC" "$SKILL_DST" || undo "$SKILL_DST"
+  cp "$AGENT_SRC" "$AGENT_DST" || undo "$SKILL_DST" "$AGENT_DST"
+)
 ```
 
-Both scripts check for an existing destination before copying. The Bash one
-also refuses a dangling link there; the PowerShell one was not checked for
-that. Neither is written to touch your `CLAUDE.md`, `.claude/settings.json` or
-any other existing file.
+Both blocks check the app path, both source assets, the parent folders and the
+destinations before they create anything, and stop at the first failure. The
+Bash block returns a nonzero status for every refusal and failure; the
+PowerShell block throws. If a copy fails, only the destinations that this
+attempt started to copy are removed; both were absent when it began. Empty
+`.claude/` folders that it created may stay. If it reports an incomplete
+installation, or was interrupted, check both destinations, delete only what
+that attempt created, and run the block again.
+
+Neither block is written to touch your `CLAUDE.md`, `.claude/settings.json` or
+any other existing file, and neither protects against another process
+changing the same folders while it runs.
 
 ## After you copy
 
@@ -245,29 +421,107 @@ any other existing file.
 
 ## Updating
 
-Remove the installed files as described below, then install again from the
+Back up any local change you made to the installed files, remove them as
+described below, then install again from the
 newer toolkit revision and update the recorded revision. Do not edit the
 installed files in place; local edits make the recorded revision untrue.
 
 ## Removal
 
-Delete exactly the two installed paths and nothing else. Set the app path
-again: in a new shell the variable from the copy step is empty.
+**Remove these two paths only if you have confirmed that the toolkit installed
+them.** The names alone do not show that: if the copy block refused because a
+destination already existed, that asset is yours. Nothing records ownership for
+you. Check that your `CLAUDE.md` records a toolkit revision, and compare both
+paths with a toolkit clone at that revision, for example with `diff -r`. A
+difference means local edits or another origin.
+
+**Back up locally modified assets first.** Removal deletes them, and an update
+replaces them.
+
+The blocks delete exactly the two installed paths and nothing else. They set
+the app path again, because in a new shell the variable from the copy step is
+empty. They refuse, without deleting anything, when the app path is invalid,
+when a parent folder or an asset is a link, or when either asset is missing.
+If only one asset is there, confirm where it came from and handle it by hand.
 
 PowerShell:
 
 ```powershell
-$App = "<path to your Android app repository>"
-Remove-Item -Recurse (Join-Path $App ".claude\skills\android-select-architecture")
-Remove-Item (Join-Path $App ".claude\agents\android-architect.md")
+$App = '<path to your Android app repository>'
+
+& {
+    $ErrorActionPreference = "Stop"
+
+    function Get-Entry($Folder, $Name) {
+        if (Test-Path -LiteralPath $Folder -PathType Container) {
+            Get-ChildItem -LiteralPath $Folder -Force |
+                Where-Object { $_.Name -eq $Name }
+        }
+    }
+    function Test-Reparse($Item) {
+        [bool]($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+    }
+
+    $Root = Get-Item -LiteralPath $App -Force
+    if ($Root -isnot [IO.DirectoryInfo]) { throw "App is not a directory." }
+    $Claude = Join-Path $Root.FullName ".claude"
+    $Skills = Join-Path $Claude "skills"
+    $Agents = Join-Path $Claude "agents"
+    foreach ($Pair in @(@($Root.FullName, ".claude"), @($Claude, "skills"),
+                        @($Claude, "agents"))) {
+        $Entry = Get-Entry $Pair[0] $Pair[1]
+        if ($Entry -and (Test-Reparse $Entry)) {
+            throw "Refused: $($Entry.FullName) is a link, junction or reparse point."
+        }
+        if ($Entry -and -not $Entry.PSIsContainer) {
+            throw "Refused: $($Entry.FullName) is not a directory."
+        }
+    }
+    $SkillDst = Join-Path $Skills "android-select-architecture"
+    $AgentDst = Join-Path $Agents "android-architect.md"
+
+    $Skill = Get-Entry $Skills "android-select-architecture"
+    $Agent = Get-Entry $Agents "android-architect.md"
+    if (-not $Skill -or -not $Skill.PSIsContainer -or (Test-Reparse $Skill)) {
+        throw "Refused: the installed skill is missing, or is not a real directory."
+    }
+    if (-not $Agent -or $Agent.PSIsContainer -or (Test-Reparse $Agent)) {
+        throw "Refused: the installed agent is missing, or is not a real file."
+    }
+    if (Get-ChildItem -LiteralPath $SkillDst -Recurse -Force |
+            Where-Object { Test-Reparse $_ }) {
+        throw "Refused: the skill contains a link, junction or reparse point."
+    }
+    Remove-Item -LiteralPath $SkillDst -Recurse
+    Remove-Item -LiteralPath $AgentDst
+}
 ```
 
 Bash:
 
 ```bash
 APP="<path to your Android app repository>"
-rm -r "$APP/.claude/skills/android-select-architecture"
-rm "$APP/.claude/agents/android-architect.md"
+
+SKILL_DST="$APP/.claude/skills/android-select-architecture"
+AGENT_DST="$APP/.claude/agents/android-architect.md"
+
+(
+  fail() { echo "$1" >&2; exit 1; }
+  refuse() { fail "Refused, nothing was changed: $1"; }
+  [ -d "$APP" ] && [ -r "$APP" ] && [ -x "$APP" ] ||
+    refuse "APP is not a readable directory."
+  for DIR in "$APP/.claude" "$APP/.claude/skills" "$APP/.claude/agents"; do
+    [ ! -L "$DIR" ] || refuse "$DIR is a symbolic link."
+    [ ! -e "$DIR" ] || [ -d "$DIR" ] || refuse "$DIR is not a directory."
+  done
+  [ -d "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ] ||
+    refuse "the installed skill is missing, or is not a real directory."
+  [ -f "$AGENT_DST" ] && [ ! -L "$AGENT_DST" ] ||
+    refuse "the installed agent is missing, or is not a real file."
+
+  rm -r "$SKILL_DST" || fail "Removal incomplete. Check: $SKILL_DST"
+  rm "$AGENT_DST" || fail "Removal incomplete. Check: $AGENT_DST"
+)
 ```
 
 Then remove the "Android toolkit assets" section from your app's `CLAUDE.md`.
