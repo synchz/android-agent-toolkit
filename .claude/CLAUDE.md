@@ -144,7 +144,9 @@ which needs a signed-in Claude Code session.
   the repository has a Ruff configuration (`ruff.toml`).
 - Run the full suite documented in [CONTRIBUTING.md](../CONTRIBUTING.md), and
   every script listed under Validation above, once before opening the pull
-  request and again after each later revision.
+  request and again after each later revision. If the task says the full suite
+  is run separately, run only the targeted checks and list the full suite as
+  not run in the pull request.
 - Never report a check as passed unless it ran. Record the command, exit code,
   Python version and the commit it ran on, and list what was not run.
 - Live Claude Code or model runs happen only behind an explicit `--live` flag
