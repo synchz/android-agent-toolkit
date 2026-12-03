@@ -156,8 +156,10 @@ Links and the root:
   `AAT-STRUCT-011`. In tree mode this includes a link that only the first walk,
   the one that lists the files, met. It is not followed later in the run.
   `check_distributable` reports in the same way a link that `check_links` did
-  not report and that its own walk meets, or that its direct tests of the
-  template, the skills directory and the agents directory find.
+  not report and that its own walk meets, that its listing of the skills
+  directory meets directly in it, such as a skill directory replaced by a link,
+  or that its direct tests of the template, the skills directory and the agents
+  directory find. A link is reported once.
 - A `.git` entry that is a link is refused before git is run.
 - These checks cover the validator's own file access. Git is a separate program
   and can read its own configuration, and the repository of a linked work tree,

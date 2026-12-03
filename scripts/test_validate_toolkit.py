@@ -2692,6 +2692,7 @@ class BoundaryCase(FixtureBase):
                  (skill + "/local/deep", "check_links"),
                  (skill + "/local", "check_distributable"),
                  (".claude/agents/local", "check_distributable"),
+                 (skill, "check_distributable"),
                  (skill, "list_directories"),
                  (".claude/skills", "refused listing"))
         for by_fd in sorted({False, validate_toolkit.FD_WALK}):
@@ -2787,12 +2788,32 @@ class BoundaryCase(FixtureBase):
     def test_link_reported_by_check_links_is_not_repeated_by_distributable(self):
         external = self.outside("dir/inner.md")
         external.write_text("x\n", encoding="utf-8")
-        relative = ".claude/skills/android-select-architecture/local"
-        self.symlink(relative, external.parent)
+        links = [".claude/skills/android-select-architecture/local",
+                 ".claude/skills/local"]
+        for relative in links:
+            self.symlink(relative, external.parent)
         for by_fd in sorted({False, validate_toolkit.FD_WALK}):
             with self.subTest(by_fd=by_fd):
-                self.assertEqual(self.late_failure_rules(by_fd),
-                                 [("AAT-STRUCT-011", relative)])
+                with self.no_outside_access():
+                    rules = self.late_failure_rules(by_fd)
+                self.assertEqual(rules, [("AAT-STRUCT-011", relative)
+                                         for relative in links])
+
+    def test_distributable_collects_no_skill_link_in_prune(self):
+        external = self.outside("dir/inner.md")
+        external.write_text("x\n", encoding="utf-8")
+        relative = ".claude/skills/local"
+        self.symlink(relative, external.parent)
+        for by_fd in sorted({False, validate_toolkit.FD_WALK}):
+            for prune, expected in (((), [relative]), ((relative,), []),
+                                    ((".claude/skills",), [])):
+                with self.subTest(by_fd=by_fd, prune=prune):
+                    links = []
+                    with self.no_outside_access(), mock.patch.object(
+                            validate_toolkit, "FD_WALK", by_fd):
+                        validate_toolkit.distributable_files(
+                            self.fixture, prune, links=links)
+                    self.assertEqual(links, expected)
 
     def test_linked_direct_asset_path_is_reported_once(self):
         for by_fd in sorted({False, validate_toolkit.FD_WALK}):

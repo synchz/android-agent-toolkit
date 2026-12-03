@@ -881,11 +881,13 @@ def safe_read(root, path, root_fd=None):
         os.close(fd)
 
 
-def list_directories(root, start, root_fd=None):
+def list_directories(root, start, root_fd=None, links=None):
     """Sorted names of the directories directly in start, a POSIX path below
-    root. Links are left out. Raises OSError or PathRefused when start cannot
-    be listed, and PathRefused before any access when start is not a plain
-    path below root. See safe_read for what each platform guarantees."""
+    root. Links are left out. When links is a list, the name of every link in
+    start, whatever it points at, is appended to it. Links are not followed.
+    Raises OSError or PathRefused when start cannot be listed, and PathRefused
+    before any access when start is not a plain path below root. See safe_read
+    for what each platform guarantees."""
     parts = _start_parts(start)
     with _pinned_root(root, root_fd) as top:
         if top is None:
@@ -905,6 +907,8 @@ def list_directories(root, start, root_fd=None):
                     else:
                         name_path = os.path.join(target, name)
                         if is_link_or_junction(name_path):
+                            if links is not None:
+                                links.append(name)
                             continue
                         info = os.lstat(name_path)
                 except OSError as exc:
@@ -913,6 +917,8 @@ def list_directories(root, start, root_fd=None):
                     raise
                 if stat.S_ISDIR(info.st_mode):
                     found.append(name)
+                elif stat.S_ISLNK(info.st_mode) and links is not None:
+                    links.append(name)
             return sorted(found)
         finally:
             if top is not None:
@@ -1353,18 +1359,23 @@ def distributable_files(root, prune=(), root_fd=None, problems=None, links=None)
     that directory. When problems is a list, the problem triples of the walks
     and of listing the skills directory are appended to it, with paths relative
     to root. When links is a list, the links the walks met, the skills
-    directory when its listing is refused as a link, and the first link on the
-    path of the template, the skills directory or the agents directory, unless
-    it lies in prune, are appended likewise."""
+    directory when its listing is refused as a link, and, unless they lie in
+    prune, the links directly in the skills directory and the first link on the
+    path of the template, the skills directory or the agents directory are
+    appended likewise."""
     root = Path(root) if root_fd is not None else Path(root).resolve()
     _require_pinned_root(root, root_fd)
     found = []
 
-    def through_link(path):
-        link = _first_link(root, path)
-        if (link is not None and links is not None
+    def add_link(link):
+        if (links is not None
                 and not any(link == p or link.startswith(p + "/") for p in prune)):
             links.append(link)
+
+    def through_link(path):
+        link = _first_link(root, path)
+        if link is not None:
+            add_link(link)
         return link is not None
 
     template = root / DISTRIBUTED_TEMPLATE
@@ -1373,9 +1384,11 @@ def distributable_files(root, prune=(), root_fd=None, problems=None, links=None)
     starts = []
     skills = root / ".claude" / "skills"
     if not through_link(skills) and skills.is_dir():
+        listed_links = []
         try:
             starts += [".claude/skills/%s/" % name for name
-                       in list_directories(root, ".claude/skills", root_fd)]
+                       in list_directories(root, ".claude/skills", root_fd,
+                                           listed_links)]
         except PathRefused:  # became a link after the test above
             if links is not None:
                 links.append(".claude/skills")
@@ -1383,6 +1396,9 @@ def distributable_files(root, prune=(), root_fd=None, problems=None, links=None)
             if problems is not None:
                 problems.append((".claude/skills", _unlistable_message(exc),
                                  "unlistable"))
+        # Also what was met before a listing failed.
+        for name in listed_links:
+            add_link(".claude/skills/" + name)
     agents = root / ".claude" / "agents"
     if not through_link(agents) and agents.is_dir():
         starts.append(".claude/agents/")
