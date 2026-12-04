@@ -101,4 +101,114 @@ which needs a signed-in Claude Code session.
   [CONTRIBUTING.md](../CONTRIBUTING.md). Do not reset, force-checkout or rewrite
   history.
 - Do not push, create remotes, merge, tag releases or publish anything unless
-  the user asks for that specific action.
+  the user asks for that specific action. Naming a feature does not by itself
+  authorize pushing or opening a pull request; see Scope of a task below.
+
+## Contributor workflow
+
+### Scope of a task
+
+- Implement only the assigned feature.
+- Create a branch and local commits when requested.
+- Push the feature branch and open its pull request only when the task
+  explicitly authorizes publication.
+- Authorization to open a pull request does not authorize merging, tagging or
+  releasing.
+
+### Branch
+
+- Create the branch from an up to date `origin/beta`, without tracking it:
+
+  ```
+  git fetch origin
+  git switch --no-track -c feat/epic-<N>-f<NN>-<MM>-<slug> origin/beta
+  ```
+
+- The slug is 2 to 5 lowercase hyphenated words. Examples:
+  `feat/epic-1-f01-14-live-smoke-tests` and
+  `feat/epic-2-f02-03-gradle-discovery`. A task may batch two features, for
+  example `feat/epic-1-f01-12-13-tests-ci`.
+- [CONTRIBUTING.md](../CONTRIBUTING.md) names `feature/<issue>-<slug>`; planned
+  roadmap features use the `feat/epic-...` form above.
+- One feature per branch and one pull request per branch, except a batch the
+  task names. Several features in parallel use one git worktree each.
+- Never commit to or push `beta` or `main`.
+
+### Implement
+
+- Read the spec and acceptance criteria in the feature file first.
+- Change only what the feature needs. Follow the Scope and Rules for reusable
+  assets sections above.
+- Add or update tests for each acceptance criterion.
+- Put findings outside the feature in the Limits part of the pull request, not
+  in the diff.
+
+### Before each commit
+
+- Run the targeted tests for the changed code and
+  `python scripts/validate_toolkit.py`. Also run `ruff check --no-cache .` once
+  the repository has a Ruff configuration (`ruff.toml`).
+- Run the full suite documented in [CONTRIBUTING.md](../CONTRIBUTING.md), and
+  every script listed under Validation above, before marking the pull request
+  ready for review.
+- When the full suite is run separately, open a draft pull request and list
+  the full suite as NOT RUN.
+- Repeat the required checks after every revision.
+- Do not mark the pull request ready or merge it until all required
+  verification is complete.
+- Never report a check as passed unless it ran. Record the command, exit code
+  and Python version, and list what was not run. Checks that run before a
+  commit apply to the tested tree (`git write-tree` after staging); report
+  them against the resulting commit only when its tree matches.
+- Live Claude Code or model runs happen only behind an explicit `--live` flag
+  that is off by default, and never in CI. Report BLOCKED rather than pass
+  when the session or authorization is missing.
+
+### Commits
+
+- Stage named files, never `git add -A` or `git add .`. Check
+  `git diff --cached` before committing.
+- Keep commits small and focused. The subject is one imperative sentence with
+  no type prefix, like the history of `beta`.
+- Plain forward commits only: no `--amend`, rebase, `reset` of pushed commits,
+  force-push or `--force-with-lease`, no branch deletion, no tags and no
+  merging, including `gh pr merge`.
+- If `beta` has moved and the branch needs it, or a conflict appears, stop and
+  report instead of resolving it by rewriting history.
+- No co-author, "Generated with" or other tool trailers or bylines in commit
+  messages or pull request text. Do not change git config.
+- No secrets, keys, tokens, `.env` files, home directory paths, machine names
+  or user names in any file, commit message or pull request text.
+
+### Pull request
+
+- When publication is authorized, push only the feature branch. Write the
+  body to a file outside the repository, for example under `$TMPDIR`, and pass
+  it to `gh`:
+
+  ```
+  git push -u origin <branch>
+  gh pr create \
+    --draft \
+    --base beta \
+    --head <branch> \
+    --title "<title>" \
+    --body-file <file>
+  ```
+
+- The title is one imperative sentence with the feature id in parentheses, for
+  example "Add a single test-suite command (F01.12)".
+- The body opens with a summary paragraph saying what changes and what is
+  unchanged, followed by these bold-labelled parts:
+  - **Changes**: what the pull request changes.
+  - **Verification**: exact commands, exit codes, Python versions and the
+    commit SHA each ran on, and a plain statement of what was not run.
+  - **Limits**: what the pull request does not do.
+- Write plain factual prose. Make no claim without a run behind it.
+
+### After opening the pull request
+
+- Print its URL and stop. Do not start another feature, respond to review by
+  rewriting history, or merge.
+- Wait for review. Changes requested in review are new commits on the same
+  branch when the task asks for them.
