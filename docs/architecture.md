@@ -237,11 +237,15 @@ Claude Code ships its own check, `claude plugin validate <dir>`. On version
 2.1.316 it reported "Validation passed" for this repository's `.claude`
 folders, but it also passed a deliberately broken copy (unclosed YAML list,
 misspelt field, agent with no `name`), so its result is not used as evidence
-here. See [verification/bootstrap.md](verification/bootstrap.md).
+here. See [verification/bootstrap.md](verification/bootstrap.md). Later
+`claude plugin validate . --strict` results on Claude Code 2.1.332 are
+recorded beside the toolkit validator's, not in place of it, in
+[verification/plugin-manifest.md](verification/plugin-manifest.md).
 
 ## Not included yet
 
 Installer, hooks, build or device scripts, a remote marketplace, and any
-capability beyond architecture selection. Plugin packaging for a local
-install exists; see [installation.md](installation.md). They will be added when their
+capability beyond architecture selection. They will be added when their
 behaviour is defined and there is a consumer project to test them against.
+Plugin packaging for a local install exists; see
+[installation.md](installation.md).

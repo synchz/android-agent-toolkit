@@ -44,7 +44,7 @@ pins each action to a commit. It starts no Claude Code session. See
 refuses to run when the `CI` environment variable is set. It has no
 permission bypass option and passes no extra argument to `claude`. The
 evidence a live run writes is redacted and stays private; a public record
-may hold a summary and checksums only. See [ci.md](ci.md) and
+may hold a summary and the sha256 of each file, not the files. See [ci.md](ci.md) and
 [repository-boundaries.md](repository-boundaries.md).
 
 ## Installation

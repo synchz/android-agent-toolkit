@@ -119,10 +119,12 @@ current state of each asset is in [status.md](status.md).
 Run the local checks on a platform that has no record yet, and write down the
 result.
 
-Every recorded run of the suite and the validator is on Linux, with Python
-3.11 and 3.13 (see [compatibility.md](compatibility.md)). macOS, Windows and
-Python 3.12 have no record. The task needs only a clone, Python and git, and
-no Claude Code session:
+Every recorded run of the current suite and validator is on Linux, with
+Python 3.11 and 3.13 (see [compatibility.md](compatibility.md)). The only
+Windows record, [verification/bootstrap.md](verification/bootstrap.md), is
+from before the Python 3.11 minimum and most of the current tests. macOS,
+current Windows and Python 3.12 have no record. The task needs only a clone,
+Python and git, and no Claude Code session:
 
 1. On macOS or Windows, or with Python 3.12, run every command under "Tests"
    above in a fresh clone.

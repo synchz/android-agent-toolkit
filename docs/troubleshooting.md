@@ -30,9 +30,10 @@ that would uninstall first.
 
 ## The skill or agent is not listed after a manual copy
 
-Claude Code picks up new `.claude/skills/` and `.claude/agents/` folders only
-if they existed when the session started. Restart Claude Code in the app
-repository; for skills, `/reload-skills` is the documented alternative.
+Claude Code watches the `.claude/skills/` and `.claude/agents/` folders that
+existed when the session started. If either was created later, restart
+Claude Code in the app repository; for skills, `/reload-skills` is the
+documented alternative.
 Manual-copy discovery has not been run for this toolkit. See "After you copy"
 in [installation.md](installation.md).
 
@@ -53,5 +54,5 @@ the exit code. See [cli.md](cli.md).
 ## Files are left after removal
 
 The cached plugin copy and `.claude/settings.local.json` in your app may
-stay after removal. Both are described, with what to do, under the removal
-steps in [installation.md](installation.md).
+stay after removal. Both are described, with what to do, under "Leftovers
+observed after removal" in [installation.md](installation.md).

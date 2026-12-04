@@ -897,8 +897,6 @@ class OnboardingDocsTests(unittest.TestCase):
         expected = suite_lines(section(self.read(DEVELOPMENT), "Tests"))[0]
         for page in onboarding_pages():
             for line in suite_lines(self.read(page)):
-                if line.split()[3:4] == ["scripts.test_aat"]:
-                    continue  # a single-module example, not the suite
                 self.assertEqual(line, expected, page.name)
 
     def test_ci_test_step_runs_only_modules_of_the_suite(self):
@@ -914,6 +912,22 @@ class OnboardingDocsTests(unittest.TestCase):
             for path in CODE_PATH.findall(self.read(page)):
                 self.assertTrue((ROOT / path).exists(),
                                 "%s names %s" % (page.name, path))
+
+    def test_installation_sections_named_by_other_pages_exist(self):
+        install = self.read(DOC)
+        cited = {
+            "troubleshooting.md": ("If a plugin command fails",
+                                   "After you copy",
+                                   "Do not install both ways",
+                                   "Leftovers observed after removal"),
+            "security.md": ("Before you copy",),
+        }
+        for name, sections in cited.items():
+            text = " ".join(self.read(ROOT / "docs" / name).split())
+            for title in sections:
+                self.assertIn('"%s"' % title, text, name)
+                self.assertRegex(install, r"(?m)^(#+ )?%s:?$" % re.escape(title),
+                                 "%s names %s" % (name, title))
 
     def test_no_reference_to_private_material(self):
         for page in onboarding_pages():
