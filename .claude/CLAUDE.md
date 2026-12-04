@@ -75,7 +75,7 @@ The scripts and tests require Python 3.11 or newer, standard library only. Run
 from the repository root before proposing a commit:
 
 ```
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
 python scripts/validate_toolkit.py
 python scripts/validate_toolkit.py --format json
 ```
