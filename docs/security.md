@@ -3,13 +3,14 @@
 What the toolkit does and does not protect against. Each point links to the
 page or record that states it. This page adds no new guarantees.
 
-## The architect agent is read-only by allowlist, not a sandbox
+## The architect agent is read-only by allowlist, not by isolation
 
 The `android-architect` agent's `tools` field allows only `Read`, `Glob` and
 `Grep`. The toolkit validator refuses write, shell and network tools for it
 unless a reason is written into `AGENT_TOOL_EXCEPTIONS`. In the recorded runs
-no application file changed. The allowlist is the boundary; it is not a
-sandbox, and it does not control what the main Claude session does. See
+no application file changed. The allowlist is the boundary; it is not an
+isolation layer, and it does not control what the main Claude session does.
+See
 [architecture.md](architecture.md) and
 [verification/agent-architect-readonly.md](verification/agent-architect-readonly.md).
 
