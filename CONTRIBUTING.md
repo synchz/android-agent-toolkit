@@ -73,7 +73,7 @@ Before merging, record the review verdict on the pull request, resolve all criti
 - Run the test suite from the repository root:
 
   ```
-  python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+  python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
   ```
 
 - Run the validator: `python scripts/validate_toolkit.py`

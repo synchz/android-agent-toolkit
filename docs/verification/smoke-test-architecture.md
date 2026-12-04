@@ -61,7 +61,13 @@ claude --permission-mode plan --add-dir <scratch path>
 
 Headless is an alternative for S1, S2 and S4 when a transcript file is wanted.
 Whether a typed `/skill-name` works in print mode has not been confirmed for
-this version, so the headless prompts name the skill in words instead:
+this version, so the headless prompts name the skill in words instead.
+Clarification: the namespaced plugin command
+`/android-agent-toolkit:android-select-architecture` was later observed to
+work in print mode through the local plugin install, on Claude Code 2.1.332;
+see [skill-architecture-selection.md](skill-architecture-selection.md). That
+does not run this test, which uses the project assets from the toolkit root,
+and its status above is unchanged.
 
 ```
 claude -p "<prompt>" --permission-mode plan --add-dir <scratch path> --output-format stream-json --verbose > <transcript file>
