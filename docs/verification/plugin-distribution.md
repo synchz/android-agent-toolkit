@@ -112,6 +112,10 @@ whether each name was present.
 `claude -p "$PROMPT" --model haiku --permission-mode plan --output-format
 json` is written below as `claude -p`.
 
+Model clarification: `haiku` is the requested model. The serving model can
+differ from the requested one; the `modelUsage` of these runs named only
+`claude-sonnet-5-5`.
+
 ### Control, no plugin
 
 | Step | Command | Exit | Summary |

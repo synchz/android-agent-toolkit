@@ -17,6 +17,10 @@ was done.
 - Model: `sonnet` alias for the parent sessions (init reported
   `claude-sonnet-5-5`). The subagent turns reported the same model. Control and
   discovery used `haiku` with no tools.
+- Model clarification: `haiku` is the requested model for control and
+  discovery. The serving model can differ: in those runs the init event
+  named `claude-haiku-5-5`, while the assistant messages and `modelUsage`
+  named only `claude-sonnet-5-5`.
 - One non-interactive `claude -p` turn per scenario, `--no-session-persistence`,
   stream-json output. No scaffold, no Gradle (no gradle daemon before or after,
   no `gradlew` in any workspace).

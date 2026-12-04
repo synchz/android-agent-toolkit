@@ -23,6 +23,12 @@ separate is recorded in
   `.claude/agents/<name>.md` that a consumer installs.
 - Text under `templates/` that a consumer merges into their own files.
 - The validator and its tests under `scripts/`.
+- The opt-in live smoke runner `scripts/live_smoke.py` and its deterministic
+  tests. The runner is public so that its classification and redaction are
+  tested in CI with a stub `claude`; a live run needs `--live`, is made by a
+  maintainer and never runs in CI. Because the plugin root is this
+  repository, the runner is also present in a consumer's plugin cache, as the
+  other scripts are.
 - The JSON output schemas and their examples under `schemas/`.
 - Public documentation under `docs/`, including decisions and verification
   records.
@@ -45,7 +51,10 @@ These never enter this repository, in any branch or commit:
 - personal or development hooks;
 - personal Claude Code settings (`.claude/settings.local.json`,
   `.claude/settings.json` used for local work) and `CLAUDE.local.md`;
-- session transcripts and exported conversations;
+- session transcripts and exported conversations, including the evidence a
+  live smoke run writes to its `--evidence-dir` (redacted per-session event
+  files and `report.json`); a public verification record may hold a summary
+  and the sha256 of each file, not the files;
 - unpublished notes, and anything that names an employer, a client or a
   person who has not agreed to be named;
 - credentials of any kind: keys, tokens, passwords, keystores, signing
@@ -91,7 +100,7 @@ A contributor needs only a clone of this repository and Python 3.11 or newer.
 git clone <toolkit-url>
 cd android-agent-toolkit
 python scripts/validate_toolkit.py
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
 ```
 
 Use `py` in place of `python` on Windows if that is how Python is installed.

@@ -17,6 +17,9 @@ means nothing was done.
 - `$T` is a temporary directory, deleted at the end.
 - Model for the invocations: the `sonnet` alias. The init event reported
   `claude-sonnet-5-5`. Discovery used `haiku`.
+- Model clarification: the models named in this record are the requested
+  ones. The serving model can differ: for the control and discovery runs,
+  which requested `haiku`, `modelUsage` named only `claude-sonnet-5-5`.
 - Times: 04:15 to 04:16:50 IST.
 
 ## What changed in the skill

@@ -35,7 +35,7 @@ Last updated: 3 December 2026
 The suite command, which includes `scripts.test_installation_docs`, is:
 
 ```
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
 ```
 
 CI and the other local checks are in [ci.md](ci.md).

@@ -117,7 +117,7 @@ No such project has been generated yet.
 ```
 python scripts/validate_toolkit.py            # validate this repository
 python scripts/validate_toolkit.py --root DIR # validate another copy
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
 ```
 
 The third command is the documented test suite. The other local checks,
