@@ -10,14 +10,20 @@ For what has actually been verified, see [status.md](status.md).
 | android-agent-toolkit (this one) | Reusable skills, agents, the validator, usage documentation |
 | A consumer Android app (separate) | Android code, the app's own `CLAUDE.md`, Gradle build, tests, application evidence |
 
-The toolkit never contains an Android application. Assets are copied from here
-into a consumer app's `.claude/` folder. The reasons are in
+The toolkit never contains an Android application. A consumer app either
+installs this repository as a local plugin or copies the assets into its own
+`.claude/` folder; see [installation.md](installation.md). The reasons for the
+separation are in
 [decisions/001-toolkit-and-consumer-separation.md](decisions/001-toolkit-and-consumer-separation.md).
 
 ## Layout
 
 ```text
-README.md
+README.md                          product overview and status
+CONTRIBUTING.md                    branching, review and release rules
+LICENSE, NOTICE
+ruff.toml                          lint configuration, pinned Ruff version
+.github/workflows/ci.yml           CI: lint, tests, validator
 .claude-plugin/
   plugin.json                      plugin manifest, points at the .claude paths
   marketplace.json                 local marketplace, lists the root plugin (source ./)
@@ -30,18 +36,33 @@ README.md
         clean-architecture.md      variants and dependency rules
   agents/
     android-architect.md           read-only specialist
-docs/                              this documentation
-  repository-boundaries.md         public, private and distributed content
 templates/
   consumer-claude-guidance.md      section to merge into an app's CLAUDE.md
 scripts/
   validate_toolkit.py              structural validator
-  test_validate_toolkit.py         fixture tests for the validator
-docs/verification/
-  bootstrap.md                     what was run, with results
-  smoke-test-architecture.md       planning-only runtime test, not yet run
-  repository-boundaries.md         boundary audit record
-  plugin-distribution.md           local marketplace install record
+  check_claude_code.py             compares the installed Claude Code version
+  aat.py                           command line: validate, doctor
+  live_smoke.py                    opt-in live smoke runner, needs --live
+  test_*.py                        deterministic tests, one module per script
+                                   and test_installation_docs.py for the docs
+schemas/
+  *.v1.schema.json                 JSON output schemas
+  examples/                        valid and invalid example documents
+docs/
+  status.md                        what is verified, at which level
+  installation.md                  plugin install and manual copy
+  compatibility.md                 supported and tested versions
+  troubleshooting.md               common problems for users
+  security.md                      security boundaries
+  development.md                   setup, tests and first task for contributors
+  ci.md, cli.md, schemas.md        CI, command line and JSON schemas
+  validator-rules.md               validator rule IDs
+  repository-boundaries.md         public, private and distributed content
+  references.md                    sources read
+  decisions/                       decision records
+  verification/                    dated records of what was run, with results;
+                                   smoke-test-architecture.md is a procedure
+                                   that has not been run
 ```
 
 `.claude/skills/` and `.claude/agents/` hold the canonical assets. Everything
@@ -117,11 +138,10 @@ No such project has been generated yet.
 ```
 python scripts/validate_toolkit.py            # validate this repository
 python scripts/validate_toolkit.py --root DIR # validate another copy
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
 ```
 
-The third command is the documented test suite. The other local checks,
-including Ruff, are in [ci.md](ci.md).
+The test suite and the other local checks, including Ruff, are in
+[development.md](development.md).
 
 Exit code 0 means no structural errors, 1 means errors were listed, 2 means
 the root directory was not found.
@@ -221,6 +241,7 @@ here. See [verification/bootstrap.md](verification/bootstrap.md).
 
 ## Not included yet
 
-Installer, plugin packaging, hooks, build or device scripts, and any
-capability beyond architecture selection. They will be added when their
+Installer, hooks, build or device scripts, a remote marketplace, and any
+capability beyond architecture selection. Plugin packaging for a local
+install exists; see [installation.md](installation.md). They will be added when their
 behaviour is defined and there is a consumer project to test them against.

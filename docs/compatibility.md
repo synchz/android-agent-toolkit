@@ -1,10 +1,28 @@
 # Claude Code compatibility
 
-This page records what Claude Code supports for the assets in this toolkit,
-how each claim was checked, and what that means for packaging. It is an
-assessment for F01.03. It does not change the install path: manual copy was
-then the only offered one. Install paths are now in
-[installation.md](installation.md).
+This page records what the toolkit was tested with, what Claude Code
+supports for its assets, how each claim was checked, and what that means for
+packaging. Install paths are in [installation.md](installation.md).
+
+## Supported and tested
+
+Only what a record shows is listed as tested. Anything else is untested, not
+known to fail.
+
+| Item | Tested | Evidence | Not run |
+|---|---|---|---|
+| Claude Code | 2.1.332 | [plugin-loading-smoke](verification/plugin-loading-smoke.md), [plugin-distribution](verification/plugin-distribution.md), [skill-architecture-selection](verification/skill-architecture-selection.md), [agent-architect-readonly](verification/agent-architect-readonly.md), [installation-lifecycle](verification/installation-lifecycle.md); `TESTED_VERSIONS` in `scripts/check_claude_code.py` | Other versions |
+| Python, for the scripts and tests | 3.11 or newer required; 3.11.18 and 3.13.5 in the records | [agent-architect-readonly](verification/agent-architect-readonly.md), [verification/repository-boundaries.md](verification/repository-boundaries.md); the CI matrix runs 3.11 and 3.13 ([ci.md](ci.md)) | 3.12 |
+| git, for validating a checkout | 2.45 or newer required; 2.47.3 in the records | [repository-boundaries.md](repository-boundaries.md), [verification/repository-boundaries.md](verification/repository-boundaries.md) | Older versions are refused, not tested |
+| Operating system | Linux | Records from 1 December 2026 on | macOS. Windows was last run in [verification/bootstrap.md](verification/bootstrap.md) (12 November 2026, Python 3.10 and 3.13), before the Python 3.11 minimum and the current tests |
+| Shell for the install blocks | Bash, against temporary directories with a stub `claude` | [installation-lifecycle](verification/installation-lifecycle.md) | PowerShell (text checked only) |
+| Plugin install scope | local | [plugin-distribution](verification/plugin-distribution.md), [installation-lifecycle](verification/installation-lifecycle.md) | user, project |
+| Plugin install source | a local clone | [plugin-distribution](verification/plugin-distribution.md) | a remote marketplace |
+| Manual copy | Bash blocks with temporary directories | [installation-lifecycle](verification/installation-lifecycle.md) | Discovery after a manual copy |
+| Android | Nothing | none | Any generated or built project |
+
+The rest of this page is the assessment made for F01.03, when manual copy was
+the only offered install path, with later results added where noted.
 
 ## Sources and version
 
@@ -91,7 +109,9 @@ were listed as read from their original folders.
   the structural check.
 - **`--strict` fails on a missing `author`.** The only warning on the
   manifest was the missing author, and `--strict` turned it into exit 1.
-  Adding `author` to the manifest is expected to remove it. Not yet run.
+  The manifest now has `author`, and `claude plugin validate . --strict` from
+  the repository root exited 0; see
+  [verification/plugin-manifest.md](verification/plugin-manifest.md).
 - **Plugin directory checks.** `validate` also prints that the plugin directory
   would refuse a plugin without a README and a license, and warns about a
   missing icon. These do not change the exit code without
@@ -123,8 +143,9 @@ were listed as read from their original folders.
 ## Packaging recommendation for F01.04 and F01.05
 
 The repository-root plugin layout is accepted for now (maintainer review
-decision, 2026-12-01). The rest of this section is a recommendation. It
-follows decisions C01, C02, C16 and C20 in the decision log.
+decision, 2026-12-01). The rest of this section is a recommendation: keep one
+canonical copy of each asset, keep manual copy as a second install path, and
+ship nothing the toolkit does not yet need.
 
 1. Keep `.claude/skills/` and `.claude/agents/` as the canonical location.
    Never keep two copies of an asset.
@@ -140,7 +161,7 @@ follows decisions C01, C02, C16 and C20 in the decision log.
    not only a scratch copy, require exit 0, and record the actual result
    before closing F01.04.
 4. Ship no hooks, MCP servers or commands in E01.
-5. Keep manual copy as the second install path (C02).
+5. Keep manual copy as the second install path.
 6. If a later check shows the nested paths fail on another version, the
    fallback is one move to root `skills/` and `agents/`, which also loaded
    (Observed), never a second copy.

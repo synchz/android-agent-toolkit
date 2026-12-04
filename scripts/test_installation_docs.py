@@ -849,5 +849,116 @@ class ManualCopyTests(BashTestCase):
         self.assertTrue(first.startswith("APP="), first)
 
 
+DEVELOPMENT = ROOT / "docs" / "development.md"
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+SUITE_PREFIX = "python -m unittest scripts."
+CODE_PATH = re.compile(r"`((?:scripts|docs|schemas|templates)/[^`\s*<>]*)`")
+PLUGIN_SKILL_COMMAND = "/android-agent-toolkit:android-select-architecture"
+
+
+def onboarding_pages():
+    """The public pages a user or contributor reads, outside the records."""
+    return ([ROOT / "README.md", ROOT / "CONTRIBUTING.md"]
+            + sorted((ROOT / "docs").glob("*.md")))
+
+
+def suite_lines(text):
+    return [line.strip() for line in text.splitlines()
+            if line.strip().startswith(SUITE_PREFIX)]
+
+
+def section(text, heading):
+    """Text under a level-2 heading, up to the next level-2 heading."""
+    match = re.search(r"^## %s\n(.*?)(?=^## |\Z)" % re.escape(heading),
+                      text, re.M | re.S)
+    if not match:
+        raise ShapeError("no section: " + heading)
+    return match.group(1)
+
+
+class OnboardingDocsTests(unittest.TestCase):
+    """The onboarding pages agree with each other and with the repository."""
+
+    def read(self, path):
+        return path.read_text(encoding="utf-8")
+
+    def test_development_page_gives_one_suite_command_of_existing_modules(self):
+        lines = suite_lines(section(self.read(DEVELOPMENT), "Tests"))
+        self.assertEqual(len(lines), 1, lines)
+        modules = lines[0][len("python -m unittest "):].split()
+        self.assertIn("scripts.test_installation_docs", modules)
+        for module in modules:
+            path = ROOT / (module.replace(".", "/") + ".py")
+            self.assertTrue(path.is_file(), module)
+        scripts = sorted(p.stem for p in (ROOT / "scripts").glob("test_*.py"))
+        self.assertEqual(sorted(m.split(".")[1] for m in modules), scripts)
+
+    def test_every_page_that_states_the_suite_states_the_same_one(self):
+        expected = suite_lines(section(self.read(DEVELOPMENT), "Tests"))[0]
+        for page in onboarding_pages():
+            for line in suite_lines(self.read(page)):
+                if line.split()[3:4] == ["scripts.test_aat"]:
+                    continue  # a single-module example, not the suite
+                self.assertEqual(line, expected, page.name)
+
+    def test_ci_test_step_runs_only_modules_of_the_suite(self):
+        expected = suite_lines(section(self.read(DEVELOPMENT), "Tests"))[0]
+        run = [line.split("run:", 1)[1].strip()
+               for line in self.read(CI_WORKFLOW).splitlines()
+               if "run: " + SUITE_PREFIX in line]
+        self.assertEqual(len(run), 1, run)
+        self.assertLessEqual(set(run[0].split()[3:]), set(expected.split()[3:]))
+
+    def test_code_span_paths_exist(self):
+        for page in onboarding_pages():
+            for path in CODE_PATH.findall(self.read(page)):
+                self.assertTrue((ROOT / path).exists(),
+                                "%s names %s" % (page.name, path))
+
+    def test_no_reference_to_private_material(self):
+        for page in onboarding_pages():
+            text = self.read(page).lower()
+            for phrase in ("decision log", "planning notes"):
+                self.assertNotIn(phrase, text, page.name)
+
+    def test_readme_links_user_and_contributor_pages_separately(self):
+        docs = section(self.read(ROOT / "README.md"), "Documentation")
+        users, contributors = docs.split("For contributors:")
+        for link in ("(docs/installation.md)", "(docs/compatibility.md)",
+                     "(docs/troubleshooting.md)", "(docs/security.md)"):
+            self.assertIn(link, users)
+            self.assertNotIn(link, contributors)
+        for link in ("(CONTRIBUTING.md)", "(docs/development.md)",
+                     "(docs/ci.md)"):
+            self.assertIn(link, contributors)
+            self.assertNotIn(link, users)
+
+    def test_first_task_is_named_and_linked(self):
+        text = self.read(DEVELOPMENT)
+        self.assertTrue(section(text, "First task").strip())
+        for page in (ROOT / "README.md", ROOT / "CONTRIBUTING.md"):
+            self.assertIn("docs/development.md", self.read(page), page.name)
+        self.assertIn("First task", self.read(ROOT / "CONTRIBUTING.md"))
+
+    def test_readme_quickstart_leads_with_the_plugin_install(self):
+        quickstart = section(self.read(ROOT / "README.md"), "Quickstart")
+        self.assertIn("Plugin install (local clone)", quickstart)
+        self.assertIn("## Plugin install (local clone)", self.read(DOC))
+        self.assertIn(PLUGIN_SKILL_COMMAND + " . <your-first-feature-name>",
+                      quickstart)
+        self.assertLess(quickstart.index(PLUGIN_SKILL_COMMAND),
+                        quickstart.index("/android-select-architecture`"))
+
+    def test_status_claims_match_the_records(self):
+        readme = self.read(ROOT / "README.md")
+        self.assertNotIn("not yet been exercised", readme)
+        for record in ("skill-architecture-selection.md",
+                       "agent-architect-readonly.md"):
+            self.assertIn("docs/verification/" + record, readme)
+        status = self.read(ROOT / "docs" / "status.md")
+        self.assertNotIn("Blocked on sign-in", status)
+        self.assertIn("No live run recorded", status)
+
+
 if __name__ == "__main__":
     unittest.main()

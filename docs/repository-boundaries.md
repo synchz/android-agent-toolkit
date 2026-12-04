@@ -25,7 +25,7 @@ separate is recorded in
 - The validator and its tests under `scripts/`.
 - The opt-in live smoke runner `scripts/live_smoke.py` and its deterministic
   tests. The runner is public so that its classification and redaction are
-  tested in CI with a stub `claude`; a live run needs `--live`, is made by a
+  tested with a stub `claude`; a live run needs `--live`, is made by a
   maintainer and never runs in CI. Because the plugin root is this
   repository, the runner is also present in a consumer's plugin cache, as the
   other scripts are.
@@ -95,19 +95,11 @@ set fails the check. The step-by-step procedure is in
 ## Standalone public development
 
 A contributor needs only a clone of this repository and Python 3.11 or newer.
+Setup and the test commands are in [development.md](development.md).
 
-```
-git clone <toolkit-url>
-cd android-agent-toolkit
-python scripts/validate_toolkit.py
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
-```
-
-Use `py` in place of `python` on Windows if that is how Python is installed.
-The other local checks, including Ruff, are in [ci.md](ci.md). Ruff is not
-required to run the suite or the validator. No private repository, account,
-token, environment variable or network access is needed, and no third-party
-package is installed to run those two commands. Validating a git
+Ruff is not required to run the suite or the validator. No private
+repository, account, token, environment variable or network access is
+needed, and no third-party package is installed to run them. Validating a git
 checkout needs git 2.45 or newer, because the validator passes
 `--no-lazy-fetch` to its git reads. An exported archive or plain directory
 needs no git; the structural checks also work on an unpacked archive.
@@ -121,6 +113,10 @@ and need more than the structural checks:
   git, so an unpacked archive cannot run it;
 - a fresh Claude Code session started from the toolkit root;
 - an empty scratch directory outside the toolkit.
+
+The opt-in live smoke runner, `scripts/live_smoke.py`, is a second runtime
+check. It also needs a signed-in Claude Code and `--live`; see
+[development.md](development.md).
 
 ## Sensitive files
 

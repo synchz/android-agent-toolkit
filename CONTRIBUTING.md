@@ -6,6 +6,10 @@ pull requests. Read [docs/repository-boundaries.md](docs/repository-boundaries.m
 first to see what belongs here, and [.claude/CLAUDE.md](.claude/CLAUDE.md)
 for the rules on writing reusable assets.
 
+Setup, the test commands and a first task for a new contributor are in
+[docs/development.md](docs/development.md); start with its "First task"
+section.
+
 ## Git Branching and Release Strategy
 
 ### Branches
@@ -15,6 +19,10 @@ for the rules on writing reusable assets.
 - `fix/<issue>-<slug>`: Normal bug fixes, branched from `beta`.
 - `release/<version>`: Temporary release stabilization branch, created from `beta`.
 - `hotfix/<issue>-<slug>`: Urgent production fixes, branched from `main`.
+
+Planned roadmap features use `feat/epic-<N>-f<NN>-<MM>-<slug>` branches from
+`beta` instead of `feature/<issue>-<slug>`, as described in
+[.claude/CLAUDE.md](.claude/CLAUDE.md).
 
 ### Merge Rules
 1. Never commit directly to `main` or `beta`.
@@ -70,15 +78,10 @@ Before merging, record the review verdict on the pull request, resolve all criti
 
 ## Before you open a PR
 
-- Run the test suite from the repository root:
-
-  ```
-  python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
-  ```
-
-- Run the validator: `python scripts/validate_toolkit.py`
-- The other checks, including the pinned Ruff command, are in
-  [docs/ci.md](docs/ci.md).
+- Run every command under "Tests" in
+  [docs/development.md](docs/development.md) from the repository root: the
+  git check, the test suite, the validator in text and JSON, and Ruff. Each
+  must exit 0. What CI runs is in [docs/ci.md](docs/ci.md).
 - Use `py` in place of `python` on Windows if that is how Python is installed.
 - Target the branch for your branch type. Feature and fix PRs target `beta`.
   `release/*` and `hotfix/*` PRs target `main`. After a hotfix merges into

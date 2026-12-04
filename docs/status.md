@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 3 December 2026
+Last updated: 5 December 2026
 
 **Toolkit implemented; Android generation not yet verified.**
 
@@ -14,7 +14,8 @@ Last updated: 3 December 2026
 | `validate_toolkit.py` | Fixture tests pass (structural and boundary); stable rule IDs and JSON output, see [verification/structural-validator.md](verification/structural-validator.md) and [validator-rules.md](validator-rules.md) | Not applicable | Not applicable |
 | Command line (`scripts/aat.py`) | Fixture tests in `scripts/test_aat.py`; stub `claude` only, see [cli.md](cli.md) | Not applicable | Not applicable |
 | JSON output schemas (`schemas/`) | Contract tests in `scripts/test_schemas.py`, see [schemas.md](schemas.md) | Not applicable | Not applicable |
-| Test suite and CI (`.github/workflows/ci.yml`) | One suite command, run locally on Python 3.11 and 3.13; no GitHub Actions run recorded yet, see [ci.md](ci.md) | Not applicable | Not applicable |
+| Test suite and CI (`.github/workflows/ci.yml`) | One suite command, see [development.md](development.md); no GitHub Actions run recorded yet, see [ci.md](ci.md) | Not applicable | Not applicable |
+| Live smoke runner (`scripts/live_smoke.py`) | Deterministic tests in `scripts/test_live_smoke.py`, with a stub `claude` | No live run recorded | No |
 | Plugin manifest (`.claude-plugin/plugin.json`) and local marketplace (`.claude-plugin/marketplace.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
 | Local plugin install (clean consumer workspace) | Not applicable | Discovery only, Claude Code 2.1.332, clean workspace; no invocation | No |
 | Local plugin install, removal, replacement and rollback | Documented blocks tested with a stub `claude` in `scripts/test_installation_docs.py` | No: CLI listing only, Claude Code 2.1.332, Linux, local scope, no session; see [verification/installation-lifecycle.md](verification/installation-lifecycle.md) | No |
@@ -32,17 +33,13 @@ Last updated: 3 December 2026
 - **Verified in Android** means a consumer project produced with the asset
   built and ran with recorded results. No consumer project exists yet.
 
-The suite command, which includes `scripts.test_installation_docs`, is:
+The suite command and the other local checks are in
+[development.md](development.md). CI is described in [ci.md](ci.md).
 
-```
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
-```
-
-CI and the other local checks are in [ci.md](ci.md).
-
-Commands, exit codes and environment are in
-[verification/bootstrap.md](verification/bootstrap.md). The boundary audit is
-recorded in
+Commands, exit codes and environment for each asset are in the record linked
+from its row above. The first record, from 12 November 2026, is
+[verification/bootstrap.md](verification/bootstrap.md); it is historical and
+its sign-in block no longer applies. The boundary audit is recorded in
 [verification/repository-boundaries.md](verification/repository-boundaries.md).
 
 Plugin loading was tried on 1 December 2026 with copies of the assets in a
@@ -55,8 +52,9 @@ Compatibility findings and the packaging recommendation are in
 
 ## Pending checks
 
-1. **Blocked on sign-in.** Run `claude`, enter `/login`, complete the browser
-   sign-in and exit. `claude -p "Reply with the word ready"` must then exit 0.
+1. A live run of `scripts/live_smoke.py` with `--live`, recorded under
+   `docs/verification/`. It needs a signed-in Claude Code; see
+   [development.md](development.md).
 2. The planning-only smoke test in
    [verification/smoke-test-architecture.md](verification/smoke-test-architecture.md),
    from a fresh session in this repository. It covers discovery, the skill up
