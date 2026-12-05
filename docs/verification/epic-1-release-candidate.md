@@ -38,7 +38,7 @@ maintainer decision; see "Known limitations".
 |---|---|---|
 | Repository baseline assessment | Public statement only; see below | This record |
 | Current toolkit revision | `0caa29f`, version `0.1.0-alpha.1` | "Candidate revision" |
-| Structural validation report | Passed, apart from session-only placeholder entries; see below | "Structural validation" |
+| Structural validation report | Passed, apart from sandbox-only placeholder entries; see below | "Structural validation" |
 | Deterministic test results | Targeted modules on 3.11 and 3.13: one failure, from the placeholder entries only; final regression suite pending | "Deterministic tests" |
 | CI result | Pending: not available in a commit made before CI runs | "CI result" |
 | Package content inventory | 93 tracked files, no private-only path | "Package content" |
@@ -66,12 +66,12 @@ Run from the repository root at the candidate revision:
 | Command | Python | Exit | Result |
 |---|---|---|---|
 | `ruff check --no-cache .` | not applicable | 0 | "All checks passed!" |
-| `python3 scripts/validate_toolkit.py` | 3.13.5 | 1 | 11 errors, 0 warnings, file set `git`; every error is `AAT-STRUCT-012` on a session-only placeholder entry at the repository root |
+| `python3 scripts/validate_toolkit.py` | 3.13.5 | 1 | 11 errors, 0 warnings, file set `git`; every error is `AAT-STRUCT-012` on a sandbox-only placeholder entry at the repository root |
 | `python3 scripts/validate_toolkit.py --format json` | 3.13.5 | 1 | Same 11 diagnostics, `"ok": false`, `schemaVersion` 1 |
 
 The 11 placeholder entries are `.bash_profile`, `.bashrc`, `.gitconfig`,
 `.gitmodules`, `.idea`, `.mcp.json`, `.profile`, `.ripgreprc`, `.vscode`,
-`.zprofile` and `.zshrc`. They were mounted by the tool session in which the
+`.zprofile` and `.zshrc`. They were mounted by the sandbox in which the
 checks ran, are not tracked and are not part of the repository. No other
 diagnostic was reported. A validator run on a clean clone without those
 entries is not recorded here and is pending with the final regression suite.
@@ -88,7 +88,7 @@ entries is not recorded here and is pending with the final regression suite.
 
 The one failure on both versions is
 `PluginStructureCase.test_real_repository_validates`, which runs the
-validator on the working copy. Its 11 errors are the same session-only
+validator on the working copy. Its 11 errors are the same sandbox-only
 placeholder entries as under "Structural validation"; no other test failed.
 The tests were run on the working tree with this record and the
 [../status.md](../status.md) change in place. A passing run of this test on a

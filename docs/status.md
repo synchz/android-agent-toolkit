@@ -49,7 +49,7 @@ revision `0caa29f`, plugin version `0.1.0-alpha.1`, is collected in
 [verification/epic-1-release-candidate.md](verification/epic-1-release-candidate.md).
 Ruff passed locally. The structural validator, and the one targeted test on
 Python 3.11 and 3.13 that runs it on the working copy, reported only
-placeholder entries of the tool session, none of them tracked. Still open: a
+placeholder entries of the sandbox, none of them tracked. Still open: a
 validator and test run on a clean clone, the final
 regression suite, the CI result
 of the final head, a live skill and agent run at that revision, an install
