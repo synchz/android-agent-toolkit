@@ -36,8 +36,8 @@ Each command must exit 0.
 
 - Runs on `ubuntu-latest`, once for Python 3.11 and once for 3.13, with a
   20-minute limit per job.
-- Runs on pull requests to `beta` and `main`, and on pushes to `beta` and
-  `main`.
+- Runs on pull requests to `beta`, `develop` and `main`, and on pushes to
+  `beta`, `develop` and `main`.
 - Has `contents: read` permission and uses no repository secrets, including on
   pull requests from forks. Checkout does not keep its token.
 - Pins each action to a full commit SHA:
