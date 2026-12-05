@@ -257,6 +257,9 @@ Raw logs are kept in the maintainer's private evidence directory, outside
 the repository, as [../repository-boundaries.md](../repository-boundaries.md)
 requires.
 
+These live results feed the later `develop` to `main` release, which needs
+its own real-device test. They are not that real-device test.
+
 ### Results
 
 | Check | Result | Exit |

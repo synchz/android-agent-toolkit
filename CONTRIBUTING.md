@@ -13,26 +13,27 @@ section.
 ## Git Branching and Release Strategy
 
 ### Branches
-- `main`: Stable, public, release-ready code. Protected.
+- `main`: Stable, public, release-ready code. Protected. Receives only
+  `develop`, after a real-device test.
+- `develop`: Receives `beta` by pull request. Protected.
 - `beta`: Integration branch for ongoing development. Protected.
 - `feature/<issue>-<slug>`: New features, branched from `beta`.
-- `fix/<issue>-<slug>`: Normal bug fixes, branched from `beta`.
-- `release/<version>`: Temporary release stabilization branch, created from `beta`.
-- `hotfix/<issue>-<slug>`: Urgent production fixes, branched from `main`.
+- `fix/<issue>-<slug>`: Bug fixes, branched from `beta`.
 
 Planned roadmap features use `feat/epic-<N>-f<NN>-<MM>-<slug>` branches from
 `beta` instead of `feature/<issue>-<slug>`, as described in
 [.claude/CLAUDE.md](.claude/CLAUDE.md).
 
 ### Merge Rules
-1. Never commit directly to `main` or `beta`.
+The flow is feature branch -> `beta` -> `develop` -> `main`.
+
+1. Never commit directly to `main`, `develop` or `beta`.
 2. All changes must go through pull requests.
-3. Feature and normal fix branches merge into `beta`.
-4. Release branches receive only release-blocking fixes.
-5. Once validated, merge `release/<version>` into `main`.
+3. Feature and fix branches merge into `beta` by pull request.
+4. `beta` merges into `develop` by pull request.
+5. `develop` merges into `main` only after a real-device test passes.
+   `main` receives no other changes.
 6. Tag the resulting stable commit on `main`.
-7. Merge the release branch back into `beta` to preserve release fixes.
-8. Hotfixes merge into `main` and must also be propagated to `beta`.
 
 ### Mandatory Code Review
 Every pull request requires:
@@ -59,10 +60,10 @@ Pre-release tags may be created from validated commits on `beta`. Stable release
 - Preserve the existing `beta` history.
 - Make `main` the default branch.
 - Keep `beta` as the active integration branch.
-- Configure branch protection for both branches.
+- Configure branch protection for `main`, `develop` and `beta`.
 - Do not rewrite existing Git history.
 
-Feature and fix PRs must explicitly target `beta`. Release and hotfix PRs target `main`.
+Feature and fix PRs must explicitly target `beta`. Only `beta` targets `develop`, and only `develop` targets `main`.
 
 ### General Rules
 - Keep feature branches short-lived.
@@ -83,6 +84,5 @@ Before merging, record the review verdict on the pull request, resolve all criti
   git check, the test suite, the validator in text and JSON, and Ruff. Each
   must exit 0. What CI runs is in [docs/ci.md](docs/ci.md).
 - Use `py` in place of `python` on Windows if that is how Python is installed.
-- Target the branch for your branch type. Feature and fix PRs target `beta`.
-  `release/*` and `hotfix/*` PRs target `main`. After a hotfix merges into
-  `main`, propagate it to `beta`.
+- Target `beta` with feature and fix PRs. `beta` reaches `develop`, and
+  `develop` reaches `main`, only through their own pull requests.

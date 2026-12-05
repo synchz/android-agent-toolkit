@@ -90,7 +90,8 @@ Compatibility findings and the packaging recommendation are in
 - Location, name and base package of the sample app repository.
 
 Decided: Apache-2.0 license, copyright synchz; public repository under the
-synchz GitHub account, default branch `main`, integration branch `beta`.
+synchz GitHub account, default branch `main`, integration branch `beta`,
+and `develop` between them; see [../CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Next action
 
