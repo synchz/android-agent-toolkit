@@ -1,0 +1,19 @@
+{
+  "diagnostics": [
+    {
+      "message": "internal validator error in publishable_files (PermissionError); the structure was not fully checked",
+      "path": ".",
+      "ruleId": "AAT-STRUCT-001",
+      "severity": "error",
+      "source": "toolkit"
+    }
+  ],
+  "fileSet": "unknown",
+  "ok": false,
+  "schemaVersion": 1,
+  "summary": {
+    "errors": 1,
+    "warnings": 0
+  },
+  "tool": "validate_toolkit"
+}

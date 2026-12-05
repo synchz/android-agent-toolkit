@@ -1,0 +1,805 @@
+#!/usr/bin/env python3
+"""Contract tests for the JSON documents described in docs/schemas.md.
+
+Usage:
+    python scripts/test_schemas.py
+
+The schemas are evaluated by a small evaluator in this file, which supports
+only the keywords the schemas use and fails on any other. It is not a general
+JSON Schema implementation. `claude` is always a stub or absent. No network.
+Standard library only.
+"""
+
+import contextlib
+import copy
+import io
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import aat  # noqa: E402
+import validate_toolkit  # noqa: E402
+from test_aat import CliBase, UNTESTED  # noqa: E402
+from test_validate_toolkit import HAS_GIT, scrubbed_git_environ  # noqa: E402
+
+SCHEMAS = ROOT / "schemas"
+REPORT = "validation-report.v1.schema.json"
+DOCTOR = "doctor-report.v1.schema.json"
+SCHEMA_FILES = {"report": REPORT, "doctor": DOCTOR}  # by example name prefix
+VALID = SCHEMAS / "examples" / "valid"
+INVALID = SCHEMAS / "examples" / "invalid"
+SCHEMAS_DOC = ROOT / "docs" / "schemas.md"
+DIALECT = "https://json-schema.org/draft/2020-12/schema"
+CHECK_IDS = ["python", "platform", "root", "git", "claude"]
+
+# Valid examples: every file, so that one cannot vanish unnoticed.
+VALID_FILES = {
+    "doctor-valid.json",
+    "doctor-valid-claude-missing.json",
+    "doctor-valid-claude-unknown.json",
+    "doctor-valid-claude-unverified.json",
+    "report-valid.json",
+    "report-valid-file-set-unknown.json",
+    "report-valid-tree-mode.json",
+    "report-valid-warning-only.json",
+    "report-valid-with-errors.json",
+}
+
+# Invalid examples: the exact set of (location, keyword) pairs of each.
+EXPECTED_FAILURES = {
+    "doctor-invalid-empty-checks.json": {("checks", "minItems")},
+    "doctor-invalid-field-type.json": {("checks/0/required", "type")},
+    "doctor-invalid-missing-check-field.json": {("checks/0", "required")},
+    "doctor-invalid-missing-field.json": {("(root)", "required")},
+    "doctor-invalid-missing-schema-version.json": {("(root)", "required")},
+    "doctor-invalid-status-case.json": {("checks/0/status", "enum")},
+    "doctor-invalid-status-enum.json": {("checks/1/status", "enum")},
+    "doctor-invalid-unknown-check-field.json": {("checks/0", "additionalProperties")},
+    "doctor-invalid-unknown-field.json": {("(root)", "additionalProperties")},
+    "doctor-invalid-unsupported-version.json": {("schemaVersion", "const")},
+    "doctor-invalid-wrong-tool.json": {("tool", "const")},
+    "report-invalid-absolute-path.json": {("diagnostics/0/path", "pattern")},
+    "report-invalid-count-boolean.json": {("summary/errors", "type")},
+    "report-invalid-count-negative.json": {("summary/errors", "minimum")},
+    "report-invalid-diagnostics-type.json": {("diagnostics", "type")},
+    "report-invalid-field-type.json": {("ok", "type")},
+    "report-invalid-file-set-enum.json": {("fileSet", "enum")},
+    "report-invalid-missing-diagnostic-field.json": {("diagnostics/0", "required")},
+    "report-invalid-missing-field.json": {("(root)", "required")},
+    "report-invalid-missing-schema-version.json": {("(root)", "required")},
+    "report-invalid-missing-summary-field.json": {("summary", "required")},
+    "report-invalid-root-type.json": {("(root)", "type")},
+    "report-invalid-rule-id-newline.json": {("diagnostics/0/ruleId", "pattern"),
+                                            ("diagnostics/0/ruleId", "maxLength")},
+    "report-invalid-rule-id.json": {("diagnostics/0/ruleId", "pattern")},
+    "report-invalid-schema-version-boolean.json": {("schemaVersion", "type"),
+                                                   ("schemaVersion", "const")},
+    "report-invalid-schema-version-string.json": {("schemaVersion", "type"),
+                                                  ("schemaVersion", "const")},
+    "report-invalid-severity-enum.json": {("diagnostics/0/severity", "enum")},
+    "report-invalid-source-enum.json": {("diagnostics/0/source", "enum")},
+    "report-invalid-unknown-diagnostic-field.json": {
+        ("diagnostics/0", "additionalProperties")},
+    "report-invalid-unknown-field.json": {("(root)", "additionalProperties")},
+    "report-invalid-unknown-summary-field.json": {("summary", "additionalProperties")},
+    "report-invalid-unsupported-version.json": {("schemaVersion", "const")},
+    "report-invalid-wrong-tool.json": {("tool", "const")},
+}
+
+
+# Strict JSON
+
+def _unique_keys(pairs):
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("duplicate key")
+    return found
+
+
+def _no_constant(name):
+    raise ValueError("non-standard JSON constant %s" % name)
+
+
+def strict_json(data):
+    """Parse UTF-8 bytes or text; no duplicate key, NaN or Infinity."""
+    if isinstance(data, bytes):
+        data = data.decode("utf-8")
+    return json.loads(data, object_pairs_hook=_unique_keys,
+                      parse_constant=_no_constant)
+
+
+def load(path):
+    return strict_json(path.read_bytes())
+
+
+# Schema evaluator
+
+class SchemaError(Exception):
+    """The schema uses something the evaluator does not support."""
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_integer(value):
+    """JSON integer: 1 and 1.0, never true."""
+    return _is_number(value) and (isinstance(value, int) or value.is_integer())
+
+
+TYPES = {
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "string": lambda v: isinstance(v, str),
+    "integer": _is_integer,
+    "boolean": lambda v: isinstance(v, bool),
+}
+
+
+def json_equal(a, b):
+    """JSON equality: 1 equals 1.0, and true does not equal 1."""
+    if _is_number(a) and _is_number(b):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(map(json_equal, a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+# The regular expression subset on which Python and ECMA-262 agree once "$" is
+# translated. Anything else (escapes, groups, ".") is refused, not guessed.
+PATTERN_TOKEN = re.compile(
+    r"(?:\[\^?[A-Za-z0-9/_-]+\]|[A-Za-z0-9/_-])(?:(?:\{[0-9]+\}|[*+?])(?![*+?{]))?"
+    r"|[\^$]")
+
+
+def compile_pattern(pattern):
+    """The pattern with "$" as end of string (Python also accepts a newline)."""
+    out, position = [], 0
+    while position < len(pattern):
+        match = PATTERN_TOKEN.match(pattern, position)
+        if match is None:
+            raise SchemaError("unsupported pattern syntax at %d" % position)
+        out.append(r"\Z" if match.group() == "$" else match.group())
+        position = match.end()
+    try:
+        return re.compile("".join(out))
+    except re.error as exc:
+        raise SchemaError("bad pattern: %s" % exc) from None
+
+
+def _text(value):
+    return isinstance(value, str)
+
+
+def _size(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _names(value):
+    return (isinstance(value, list) and all(map(_text, value))
+            and len(set(value)) == len(value))
+
+
+def _choices(value):
+    return (isinstance(value, list) and value != []
+            and not any(json_equal(a, b) for i, a in enumerate(value)
+                        for b in value[:i]))
+
+
+def _schemas(value):
+    return isinstance(value, dict)
+
+
+# Every supported keyword with the check of its value.
+KEYWORDS = {
+    "$schema": lambda v: v == DIALECT,
+    "title": _text,
+    "type": lambda v: _text(v) and v in TYPES,
+    "required": _names,
+    "properties": _schemas,
+    "additionalProperties": lambda v: v is False,
+    "items": _schemas,
+    "enum": _choices,
+    "const": lambda v: True,
+    "minimum": _is_number,
+    "minLength": _size,
+    "maxLength": _size,
+    "minItems": _size,
+    "pattern": _text,
+    "$defs": _schemas,
+    "$ref": _text,
+}
+
+
+def resolve(root, reference):
+    match = re.fullmatch(r"#/\$defs/([A-Za-z0-9_-]+)", reference)
+    target = root.get("$defs", {}).get(match.group(1)) if match else None
+    if target is None:
+        raise SchemaError("unresolved $ref")
+    return target
+
+
+def check_schema(schema, root=None):
+    """Raise SchemaError unless schema uses only KEYWORDS, correctly."""
+    if not isinstance(schema, dict):
+        raise SchemaError("a schema must be an object")
+    if root is None:
+        root = schema
+        if schema.get("$schema") != DIALECT:
+            raise SchemaError("$schema is not Draft 2020-12")
+    elif "$schema" in schema or "$defs" in schema:
+        raise SchemaError("$schema and $defs belong at the root")
+    for keyword, value in schema.items():
+        if keyword not in KEYWORDS:
+            raise SchemaError("unsupported keyword %s" % keyword)
+        if not KEYWORDS[keyword](value):
+            raise SchemaError("bad value of %s" % keyword)
+    if not set(schema.get("required", ())) <= set(schema.get("properties", ())):
+        raise SchemaError("required names a field that is not in properties")
+    if "pattern" in schema:
+        compile_pattern(schema["pattern"])
+    seen, target = [], schema
+    while "$ref" in target:
+        if any(target is other for other in seen):
+            raise SchemaError("circular $ref")
+        seen.append(target)
+        target = resolve(root, target["$ref"])
+        if not isinstance(target, dict):
+            raise SchemaError("a schema must be an object")
+    for keyword in ("properties", "$defs"):
+        for child in schema.get(keyword, {}).values():
+            check_schema(child, root)
+    if "items" in schema:
+        check_schema(schema["items"], root)
+
+
+def evaluate(schema, instance):
+    """The set of (location, keyword) pairs at which instance fails."""
+    check_schema(schema)
+    return set(_failures(schema, schema, instance, ()))
+
+
+def _failures(root, schema, value, at):
+    def failed(keyword):
+        return "/".join(map(str, at)) or "(root)", keyword
+
+    if "$ref" in schema:
+        yield from _failures(root, resolve(root, schema["$ref"]), value, at)
+    if "type" in schema and not TYPES[schema["type"]](value):
+        yield failed("type")
+    if "const" in schema and not json_equal(schema["const"], value):
+        yield failed("const")
+    if "enum" in schema and not any(json_equal(c, value) for c in schema["enum"]):
+        yield failed("enum")
+    if _is_number(value):
+        if "minimum" in schema and value < schema["minimum"]:
+            yield failed("minimum")
+    elif isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            yield failed("minLength")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            yield failed("maxLength")
+        if "pattern" in schema and not compile_pattern(schema["pattern"]).search(value):
+            yield failed("pattern")
+    elif isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            yield failed("minItems")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                yield from _failures(root, schema["items"], item, at + (index,))
+    elif isinstance(value, dict):
+        properties = schema.get("properties", {})
+        if not set(schema.get("required", ())) <= set(value):
+            yield failed("required")
+        if "additionalProperties" in schema and not set(value) <= set(properties):
+            yield failed("additionalProperties")
+        for name, child in properties.items():
+            if name in value:
+                yield from _failures(root, child, value[name], at + (name,))
+
+
+# What the schemas do not express
+
+def report_problems(document):
+    """Names of the consistency rules a shape valid report breaks."""
+    found = document["diagnostics"]
+    counts = [sum(d["severity"] == s for d in found) for s in ("error", "warning")]
+    summary = document["summary"]
+    rules = {
+        "unknown-ok": not (document["fileSet"] == "unknown" and document["ok"]),
+        "ok": document["ok"] == (summary["errors"] == 0),
+        "counts": counts == [summary["errors"], summary["warnings"]],
+        "order": found == sorted(found, key=lambda d: (
+            d["path"], d["ruleId"], d["severity"], d["message"])),
+    }
+    return {name for name, holds in rules.items() if not holds}
+
+
+def doctor_problems(document):
+    checks = document["checks"]
+    ids = [c["id"] for c in checks]
+    failed = any(c["required"] and c["status"] in ("MISSING", "UNSUPPORTED", "UNKNOWN")
+                 for c in checks)
+    rules = {
+        "ok": document["ok"] == (not failed),
+        "unique-ids": len(set(ids)) == len(ids),
+        "ids": ids == CHECK_IDS,
+    }
+    return {name for name, holds in rules.items() if not holds}
+
+
+PROBLEMS = {"report": report_problems, "doctor": doctor_problems}
+
+
+def kind_of(name):
+    return name.split("-")[0]
+
+
+def schema_for(kind):
+    return load(SCHEMAS / SCHEMA_FILES[kind])
+
+
+def objects_in(value, at=()):
+    """(path, object) of every JSON object in value."""
+    if isinstance(value, dict):
+        yield at, value
+    children = (value.items() if isinstance(value, dict)
+                else enumerate(value) if isinstance(value, list) else ())
+    for key, child in children:
+        yield from objects_in(child, at + (key,))
+
+
+def location(at):
+    return "/".join(map(str, at)) or "(root)"
+
+
+def follow(value, at):
+    for key in at:
+        value = value[key]
+    return value
+
+
+def minimal(**keywords):
+    return dict({"$schema": DIALECT}, **keywords)
+
+
+class EvaluatorCase(unittest.TestCase):
+    """Hand written expectations, independent of the shipped schemas."""
+
+    def verdicts(self, schema, *cases):
+        for value, expected in cases:
+            with self.subTest(schema=schema, value=value):
+                self.assertEqual({k for _, k in evaluate(minimal(**schema), value)},
+                                 set(expected))
+
+    def test_integer_is_not_boolean_and_accepts_integral_float(self):
+        self.verdicts({"type": "integer"}, (1, ""), (1.0, ""), (1.5, ["type"]),
+                      (True, ["type"]), ("1", ["type"]), (None, ["type"]))
+        self.verdicts({"type": "boolean"}, (True, ""), (1, ["type"]), (0, ["type"]))
+
+    def test_other_types(self):
+        self.verdicts({"type": "object"}, ({}, ""), ([], ["type"]))
+        self.verdicts({"type": "array"}, ([], ""), ({}, ["type"]))
+        self.verdicts({"type": "string"}, ("", ""), (None, ["type"]))
+
+    def test_const_and_enum_use_json_equality(self):
+        self.verdicts({"const": 1}, (1, ""), (1.0, ""), (True, ["const"]),
+                      ("1", ["const"]), (2, ["const"]))
+        self.verdicts({"const": True}, (True, ""), (1, ["const"]))
+        self.verdicts({"const": None}, (None, ""), (0, ["const"]), (False, ["const"]))
+        self.verdicts({"const": [1, {"a": 0}]}, ([1.0, {"a": 0}], ""),
+                      ([True, {"a": 0}], ["const"]), ([1, {"a": False}], ["const"]),
+                      ([1], ["const"]), ([1, {"b": 0}], ["const"]))
+        self.verdicts({"enum": [0, "a"]}, (0, ""), ("a", ""), (False, ["enum"]),
+                      ("A", ["enum"]))
+
+    def test_pattern_is_a_search_and_dollar_is_end_of_string(self):
+        self.verdicts({"pattern": "b"}, ("abc", ""), ("ac", ["pattern"]))
+        self.verdicts({"pattern": "^b$"}, ("b", ""), ("b\n", ["pattern"]),
+                      ("a\nb", ["pattern"]), ("ab", ["pattern"]))
+        self.verdicts({"pattern": "^[^/]"}, ("a", ""), ("\\x", ""), ("\n", ""),
+                      ("/a", ["pattern"]), ("", ["pattern"]))
+        self.verdicts({"pattern": "^[0-9]{3}$"}, ("123", ""), ("12", ["pattern"]),
+                      ("1234", ["pattern"]), ("١٢٣", ["pattern"]))
+
+    def test_keywords_apply_only_to_their_own_type(self):
+        self.verdicts({"minLength": 2, "maxLength": 3, "pattern": "a", "minimum": 5,
+                       "minItems": 1, "required": ["a"], "properties": {"a": {}},
+                       "additionalProperties": False, "items": {"type": "string"}},
+                      (True, ""), (None, ""), (7, ""), (4, ["minimum"]),
+                      ("aa", ""), ("b", ["minLength", "pattern"]),
+                      ("aaaa", ["maxLength"]), ([], ["minItems"]), (["x"], ""),
+                      ([1], ["type"]), ({"a": 1}, ""), ({}, ["required"]),
+                      ({"b": 1}, ["required", "additionalProperties"]))
+
+    def test_limits_are_inclusive_and_count_code_points(self):
+        self.verdicts({"minimum": 0}, (0, ""), (-1, ["minimum"]))
+        self.verdicts({"minLength": 1, "maxLength": 1}, ("\U0001f600", ""),
+                      ("", ["minLength"]), ("ab", ["maxLength"]))
+
+    def test_locations_and_references(self):
+        schema = minimal(**{
+            "properties": {"list": {"items": {"$ref": "#/$defs/n"}}},
+            "$defs": {"n": {"type": "integer", "minimum": 0}}})
+        self.assertEqual(evaluate(schema, {"list": [1, "x", -1]}),
+                         {("list/1", "type"), ("list/2", "minimum")})
+        # A keyword next to $ref applies as well.
+        schema = minimal(**{"$ref": "#/$defs/n", "minimum": 3,
+                            "$defs": {"n": {"type": "integer"}}})
+        self.assertEqual(evaluate(schema, 2), {("(root)", "minimum")})
+        self.assertEqual(evaluate(schema, "x"), {("(root)", "type")})
+
+    def test_unsupported_schemas_fail_closed(self):
+        self.assertEqual(evaluate(minimal(), {}), set())
+        bad = [
+            True, [], {}, {"$schema": "https://json-schema.org/draft-07/schema#"},
+            minimal(maximum=1), minimal(format="uri"), minimal(Type="string"),
+            minimal(**{"$id": "x"}), minimal(title=1), minimal(type="number"),
+            minimal(type=["string"]), minimal(required="a"),
+            minimal(required=["a"]), minimal(properties=[]),
+            minimal(required=["a", "a"], properties={"a": {}}),
+            minimal(required=[1], properties={"1": {}}),
+            minimal(additionalProperties=True), minimal(additionalProperties={}),
+            minimal(additionalProperties=0), minimal(items=[]), minimal(items=True),
+            minimal(enum=[]), minimal(enum="a"), minimal(enum=[1, 1.0]),
+            minimal(minimum="0"), minimal(minimum=True), minimal(minLength=-1),
+            minimal(maxLength=1.5), minimal(minItems=True), minimal(pattern=1),
+            minimal(properties={"a": True}), minimal(properties={"a": {"x": 1}}),
+            minimal(properties={"a": {"$defs": {}}}), minimal(items={"not": {}}),
+            minimal(**{"$defs": {"unused": {"anyOf": []}}}),
+            minimal(**{"$defs": {"a": True}, "$ref": "#/$defs/a"}),
+            minimal(**{"$ref": "#/$defs/none"}), minimal(**{"$ref": "#"}),
+            minimal(**{"$ref": "other.json"}), minimal(**{"$ref": 1}),
+            minimal(**{"$defs": {"a": {"$ref": "#/$defs/a"}}}),
+            minimal(**{"$defs": {"a": {"$ref": "#/$defs/b"},
+                                 "b": {"$ref": "#/$defs/a"}}}),
+        ]
+        bad += [minimal(pattern=p) for p in (
+            "\\d", "(a)", "a|b", ".", "[", "[]a]", "[^]", "a++", "a{2}+", "a??",
+            "a{1,2}", "*a", "[z-a]")]
+        for schema in bad:
+            with self.subTest(schema=schema), self.assertRaises(SchemaError):
+                evaluate(schema, {})
+
+    def test_strict_json(self):
+        self.assertEqual(strict_json(b'{"a": [1, true]}'), {"a": [1, True]})
+        for text in (b'{"a": 1, "a": 1}', b'[NaN]', b'[Infinity]', b'[-Infinity]',
+                     b'', b'{} {}', b'\xef\xbb\xbf{}', b'"\xff"'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                strict_json(text)
+
+
+class SchemaFilesCase(unittest.TestCase):
+    def test_schema_directory_holds_exactly_the_two_schemas(self):
+        self.assertEqual(sorted(p.name for p in SCHEMAS.iterdir()),
+                         sorted([REPORT, DOCTOR, "examples"]))
+        self.assertEqual(sorted(p.name for p in (SCHEMAS / "examples").iterdir()),
+                         ["invalid", "valid"])
+
+    def test_schemas_are_valid(self):
+        for name in (REPORT, DOCTOR):
+            with self.subTest(schema=name):
+                check_schema(load(SCHEMAS / name))
+
+    def test_every_object_is_closed_and_every_field_required(self):
+        for name in (REPORT, DOCTOR):
+            closed = 0
+            for at, schema in objects_in(load(SCHEMAS / name)):
+                if schema.get("type") == "object":
+                    closed += 1
+                    with self.subTest(schema=name, at=location(at)):
+                        self.assertIs(schema["additionalProperties"], False)
+                        self.assertEqual(sorted(schema["required"]),
+                                         sorted(schema["properties"]))
+            self.assertEqual(closed, {REPORT: 3, DOCTOR: 2}[name])
+
+    def test_enums_match_the_code(self):
+        report = schema_for("report")
+        diagnostic = report["$defs"]["diagnostic"]["properties"]
+        check = schema_for("doctor")["$defs"]["check"]["properties"]
+        self.assertEqual(check["status"]["enum"], list(aat.STATUSES))
+        self.assertEqual(sorted(diagnostic["source"]["enum"]),
+                         sorted([validate_toolkit.CLAUDE, validate_toolkit.TOOLKIT]))
+        self.assertTrue(validate_toolkit.RULES)
+        for rule in validate_toolkit.RULES:
+            with self.subTest(rule=rule):
+                self.assertEqual(evaluate(minimal(**diagnostic["ruleId"]), rule), set())
+        for name in CHECK_IDS:
+            self.assertEqual(evaluate(minimal(**check["id"]), name), set())
+
+
+class ExamplesCase(unittest.TestCase):
+    def test_listings_are_exact(self):
+        self.assertEqual({p.name for p in VALID.iterdir()}, VALID_FILES)
+        self.assertEqual({p.name for p in INVALID.iterdir()}, set(EXPECTED_FAILURES))
+
+    def test_valid_examples(self):
+        for name in sorted(VALID_FILES):
+            with self.subTest(example=name):
+                document = load(VALID / name)
+                self.assertEqual(evaluate(schema_for(kind_of(name)), document), set())
+                self.assertEqual(PROBLEMS[kind_of(name)](document), set())
+
+    def test_invalid_examples_fail_exactly_as_stated(self):
+        for name, expected in sorted(EXPECTED_FAILURES.items()):
+            with self.subTest(example=name):
+                self.assertTrue(expected)
+                self.assertEqual(
+                    evaluate(schema_for(kind_of(name)), load(INVALID / name)), expected)
+
+    def full(self):
+        """(kind, schema, document with every kind of object, object levels)."""
+        yield ("report", schema_for("report"), load(VALID / "report-valid-with-errors.json"),
+               {"(root)", "summary", "diagnostics/0"})
+        yield ("doctor", schema_for("doctor"), load(VALID / "doctor-valid.json"),
+               {"(root)", "checks/0"})
+
+    def test_every_field_at_every_level_is_required(self):
+        for kind, schema, document, levels in self.full():
+            found = {location(at): at for at, _ in objects_in(document)}
+            self.assertLessEqual(levels, set(found))
+            for where, at in found.items():
+                for field in follow(document, at):
+                    changed = copy.deepcopy(document)
+                    del follow(changed, at)[field]
+                    with self.subTest(kind=kind, at=where, field=field):
+                        self.assertEqual(evaluate(schema, changed), {(where, "required")})
+
+    def test_unknown_field_fails_at_every_level(self):
+        for kind, schema, document, _ in self.full():
+            for at, _ in list(objects_in(document)):
+                changed = copy.deepcopy(document)
+                follow(changed, at)["hostname"] = "example"
+                with self.subTest(kind=kind, at=location(at)):
+                    self.assertEqual(evaluate(schema, changed),
+                                     {(location(at), "additionalProperties")})
+
+    def test_unsupported_versions(self):
+        for kind, schema, document, _ in self.full():
+            for version, expected in ((1, set()), (2, {"const"}), (0, {"const"}),
+                                      ("1", {"type", "const"}),
+                                      (True, {"type", "const"}),
+                                      (None, {"type", "const"})):
+                changed = dict(document, schemaVersion=version)
+                with self.subTest(kind=kind, version=version):
+                    self.assertEqual(evaluate(schema, changed),
+                                     {("schemaVersion", k) for k in expected})
+
+    def test_document_of_the_other_tool_is_rejected(self):
+        (_, report_schema, report, _), (_, doctor_schema, doctor, _) = self.full()
+        self.assertIn(("tool", "const"), evaluate(report_schema, doctor))
+        self.assertIn(("tool", "const"), evaluate(doctor_schema, report))
+
+    def test_inconsistent_documents_are_shape_valid(self):
+        def ok_with_errors(d):
+            d["ok"] = True
+
+        def wrong_count(d):
+            d["summary"]["errors"] += 2
+
+        def unsorted(d):
+            d["diagnostics"].reverse()
+
+        def ok_on_unknown(d):
+            d.update(ok=True, diagnostics=[], summary={"errors": 0, "warnings": 0})
+
+        def duplicate_id(d):
+            d["checks"].append(dict(d["checks"][0]))
+
+        def fewer_checks(d):
+            d["checks"].pop(0)
+
+        def not_ok(d):
+            d["ok"] = False
+
+        errors = "report-valid-with-errors.json"
+        for name, change, broken in (
+                (errors, ok_with_errors, {"ok"}),          # report-inconsistent-ok
+                (errors, wrong_count, {"counts"}),         # report-inconsistent-count
+                ("doctor-valid-claude-missing.json",       # doctor-inconsistent-ok
+                 ok_with_errors, {"ok"}),
+                (errors, unsorted, {"order"}),
+                ("report-valid-file-set-unknown.json", ok_on_unknown, {"unknown-ok"}),
+                ("report-valid-warning-only.json", not_ok, {"ok"}),
+                ("doctor-valid-claude-unknown.json", ok_with_errors, {"ok"}),
+                ("doctor-valid-claude-unverified.json", not_ok, {"ok"}),
+                ("doctor-valid.json", duplicate_id, {"unique-ids", "ids"}),
+                ("doctor-valid.json", fewer_checks, {"ids"})):
+            with self.subTest(example=name, change=change.__name__):
+                document = load(VALID / name)
+                change(document)
+                self.assertEqual(evaluate(schema_for(kind_of(name)), document), set())
+                self.assertEqual(PROBLEMS[kind_of(name)](document), broken)
+
+
+class ConformanceCase(CliBase):
+    """Documents produced by the real tools during the test."""
+
+    def conform(self, kind, code, out):
+        """The document, checked for shape, consistency and exit code."""
+        document = strict_json(out)
+        self.assertEqual(evaluate(schema_for(kind), document), set(), out)
+        self.assertIs(type(document["schemaVersion"]), int)
+        self.assertEqual(PROBLEMS[kind](document), set(), out)
+        failure = {"report": 1, "doctor": 3}[kind]
+        self.assertEqual(code, 0 if document["ok"] else failure, out)
+        return document
+
+    def report(self, code, file_set):
+        """The report on the fixture, the same from both commands."""
+        through = self.aat("validate", "--root", self.fixture, "--format", "json")
+        direct = self.direct(self.fixture, "json")
+        self.assertEqual((through.returncode, through.stdout, through.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+        self.assertEqual((direct.returncode, direct.stderr), (code, b""), direct.stdout)
+        self.conform("report", through.returncode, through.stdout)
+        document = self.conform("report", direct.returncode, direct.stdout)
+        self.assertEqual(document["fileSet"], file_set)
+        return document
+
+    def validator_main(self):
+        out, err = io.StringIO(), io.StringIO()
+        with scrubbed_git_environ(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = validate_toolkit.main(
+                ["--root", str(self.fixture), "--format", "json"])
+        return code, out.getvalue(), err.getvalue()
+
+    def add_warning(self):
+        (self.fixture / "docs" / "data.bin").write_bytes(b"\xff\xfe\x00")
+
+    def add_errors(self):
+        (self.fixture / "NOTICE").unlink()                       # toolkit
+        self.write(".claude-plugin/marketplace.json", "[]\n")    # claude
+
+    def pass_warn_fail(self, file_set):
+        values = {"severity": set(), "source": set()}
+        document = self.report(0, file_set)
+        self.assertEqual(document["diagnostics"], [])
+        self.add_warning()
+        document = self.report(0, file_set)
+        self.assertEqual(document["summary"], {"errors": 0, "warnings": 1})
+        self.add_errors()
+        document = self.report(1, file_set)
+        for found in document["diagnostics"]:
+            for field, seen in values.items():
+                seen.add(found[field])
+        # With the file set tests, every enum value is really produced.
+        diagnostic = schema_for("report")["$defs"]["diagnostic"]["properties"]
+        for field, seen in values.items():
+            self.assertEqual(seen, set(diagnostic[field]["enum"]))
+
+    def test_plain_tree(self):
+        self.pass_warn_fail("tree")
+
+    @unittest.skipUnless(HAS_GIT, "needs git with the read options")
+    def test_git_checkout(self):
+        self.git_init()
+        self.pass_warn_fail("git")
+
+    @unittest.skipUnless(HAS_GIT, "needs git with the read options")
+    def test_git_checkout_that_cannot_be_audited(self):
+        self.git_init()
+        code, out, err = self.in_process("validate", "--root", self.fixture,
+                                         "--format", "json", path=self.empty_path())
+        self.assertEqual((code, err), (1, ""))
+        self.conform("report", code, out)
+
+    def test_undecodable_file_name(self):
+        self.write_undecodable("docs", b"\xff.pem")
+        document = self.report(1, "tree")
+        self.assertIn("docs/\\xff.pem", [d["path"] for d in document["diagnostics"]])
+
+    def test_unknown_file_set(self):
+        for name in ("_pinned_root", "publishable_files"):
+            for tool in ("aat", "validate_toolkit"):
+                with self.subTest(failing=name, tool=tool), \
+                        mock.patch.object(validate_toolkit, name,
+                                          side_effect=PermissionError(13, "secret")):
+                    if tool == "aat":
+                        code, out, err = self.in_process(
+                            "validate", "--root", self.fixture, "--format", "json")
+                    else:
+                        code, out, err = self.validator_main()
+                    self.assertEqual((code, err), (1, ""))
+                    document = self.conform("report", code, out)
+                    self.assertEqual(document["fileSet"], "unknown")
+
+    def test_every_file_set_value_is_covered(self):
+        self.assertEqual(set(schema_for("report")["properties"]["fileSet"]["enum"]),
+                         {"tree", "git", "unknown"})  # the three tests above
+
+    def test_doctor_subprocess(self):
+        for path, code, status in (
+                (self.stub, 0, "OK"),
+                (lambda: self.stub(version=UNTESTED), 0, "UNVERIFIED"),
+                (lambda: self.stub("echo unreadable"), 3, "UNKNOWN"),
+                (lambda: self.stub("exit 1"), 3, "UNKNOWN"),
+                (self.empty_path, 3, "MISSING")):
+            # Called in the loop, because stub() rewrites one file.
+            with self.subTest(status=status):
+                done = self.aat("doctor", "--root", self.fixture, "--format", "json",
+                                env=self.env(path()))
+                self.assertEqual((done.returncode, done.stderr), (code, b""))
+                document = self.conform("doctor", done.returncode, done.stdout)
+                self.assertEqual(document["checks"][-1]["status"], status)
+
+    def test_doctor_patched_platform_and_python(self):
+        path = self.stub()
+        argv = ("doctor", "--root", self.fixture, "--format", "json")
+        with mock.patch.object(aat.platform, "system", return_value="Windows"):
+            code, out, _ = self.in_process(*argv, path=path)
+        document = self.conform("doctor", code, out)
+        self.assertEqual((code, document["checks"][1]["status"]), (0, "UNVERIFIED"))
+        with mock.patch.object(sys, "version_info", (3, 10, 9, "final", 0)):
+            parts = aat._python_check()
+        with mock.patch.object(aat, "_python_check", return_value=parts):
+            code, out, _ = self.in_process(*argv, path=path)
+        document = self.conform("doctor", code, out)
+        self.assertEqual((code, document["checks"][0]["status"]), (3, "UNSUPPORTED"))
+
+    def test_no_document_is_not_a_pass(self):
+        missing = self.tmp / "none"
+        for done in (self.aat("validate", "--root", missing, "--format", "json"),
+                     self.aat("doctor", "--root", missing, "--format", "json"),
+                     self.direct(missing, "json")):
+            self.assertEqual((done.returncode, done.stdout), (2, b""))
+            with self.assertRaises(ValueError):
+                self.conform("report", done.returncode, done.stdout)
+
+
+class DocumentationCase(unittest.TestCase):
+    SECTIONS = {
+        "report": ("## Validation report", (
+            "python scripts/validate_toolkit.py --root PATH --format json",
+            "python scripts/aat.py validate --root PATH --format json")),
+        "doctor": ("## Doctor report", (
+            "python scripts/aat.py doctor --root PATH --format json",)),
+    }
+
+    def section(self, kind):
+        text = SCHEMAS_DOC.read_text(encoding="utf-8")
+        heading = self.SECTIONS[kind][0]
+        self.assertEqual(text.count("\n" + heading + "\n"), 1)
+        return text.split("\n" + heading + "\n")[1].split("\n## ")[0]
+
+    def test_files_commands_fields_and_values_are_documented(self):
+        for kind, (_, commands) in self.SECTIONS.items():
+            section = self.section(kind)
+            wanted = {"schemas/" + SCHEMA_FILES[kind]} | set(commands)
+            for _, schema in objects_in(schema_for(kind)):
+                if schema.get("type") == "object":
+                    wanted.update(schema["required"])
+                if isinstance(schema.get("enum"), list):
+                    wanted.update(schema["enum"])
+                if "const" in schema:
+                    wanted.add(str(schema["const"]))
+            for token in sorted(wanted):
+                with self.subTest(kind=kind, token=token):
+                    self.assertIn("`%s`" % token, section)
+
+    def test_every_topic_has_a_section(self):
+        lines = SCHEMAS_DOC.read_text(encoding="utf-8").splitlines()
+        for heading in ("## Versioning", "## Required fields", "## Unknown fields",
+                        "## Compatibility policy"):
+            self.assertIn(heading, lines)
+
+    def test_pages_link_to_the_schema_page(self):
+        for name in ("cli.md", "validator-rules.md"):
+            self.assertIn("(schemas.md)",
+                          (ROOT / "docs" / name).read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

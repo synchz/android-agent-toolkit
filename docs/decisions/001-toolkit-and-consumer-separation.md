@@ -28,8 +28,9 @@ nothing would fail.
 4. Planning material kept alongside the toolkit on the author's machine is
    not part of the toolkit. Toolkit documentation is self-contained and takes
    distilled decisions from that material, not the material itself.
-5. The toolkit's `CLAUDE.md` is for maintainers. Guidance for consumers is a
-   template that is merged into the consumer's existing instructions.
+5. The toolkit's `.claude/CLAUDE.md` is for maintainers. Guidance for
+   consumers is a template that is merged into the consumer's existing
+   instructions.
 6. Claude Code is the only supported assistant. Other platforms are future
    work.
 

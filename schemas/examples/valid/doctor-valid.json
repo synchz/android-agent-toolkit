@@ -1,0 +1,37 @@
+{
+  "checks": [
+    {
+      "detail": "version 3.13.5, minimum 3.11",
+      "id": "python",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "Linux is supported",
+      "id": "platform",
+      "required": false,
+      "status": "OK"
+    },
+    {
+      "detail": "is a readable directory",
+      "id": "root",
+      "required": true,
+      "status": "OK"
+    },
+    {
+      "detail": "found on PATH",
+      "id": "git",
+      "required": false,
+      "status": "OK"
+    },
+    {
+      "detail": "found on PATH, version 2.1.332 is tested",
+      "id": "claude",
+      "required": true,
+      "status": "OK"
+    }
+  ],
+  "ok": true,
+  "schemaVersion": 1,
+  "tool": "aat doctor"
+}

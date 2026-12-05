@@ -1,0 +1,103 @@
+# Validator rules
+
+Every finding of `scripts/validate_toolkit.py` carries one of the rule IDs
+below. The IDs are stable: an ID is never renumbered or reused, and a retired ID
+stays reserved. The default text format prints one line for each finding and
+ends it with the rule ID, showing control characters and line breaks as escapes.
+`--format json` prints one JSON document with the same findings sorted by path,
+rule ID, severity and message; its schema is described in
+[schemas.md](schemas.md). In the paths and messages of that document a
+literal backslash is doubled (`\\`), then an undecodable file name byte becomes
+the literal text `\xNN` (two lowercase hex digits) and any other lone surrogate
+becomes the literal text `\uXXXX`. These are the decoded JSON strings, so a name
+that holds the text `\xff` stays distinct from one that holds the byte.
+`validate_diagnostics()` returns the tuple `(diagnostics, file_set_mode)`, which
+callers unpack; `diagnostics` matches the `diagnostics` field of the
+`--format json` document. Exit code 0 means no errors, 1 means one or more
+errors and 2 means a usage error.
+The validator docstring also lists the supported YAML subset.
+The tags have the
+meaning given in the validator docstring: `[claude]` is a documented Claude Code
+requirement or behaviour, and `[toolkit]` is a convention of this repository.
+Where the table lists both tags, the finding itself shows which one applies.
+
+| Rule ID | Severity | Tag | Checks | How to fix |
+|---|---|---|---|---|
+| AAT-STRUCT-001 | error | toolkit | A check stopped with an unexpected exception, so the structure was not fully checked. | Report the check and exception class as a validator bug, then look for unusual input. |
+| AAT-STRUCT-002 | error | toolkit | Git can inspect and list the checkout it was pointed at. | Fix git or audit a clean archive. |
+| AAT-STRUCT-003 | error | toolkit | A file that must be checked can be read, as UTF-8 where text is expected. | Fix the permissions or save the file as UTF-8. |
+| AAT-STRUCT-004 | error | toolkit | Every directory can be listed. | Fix the directory permissions. |
+| AAT-STRUCT-005 | warning | toolkit | A publishable file was not scanned for secrets because it is not UTF-8. | Review the file by hand or save it as UTF-8. |
+| AAT-STRUCT-006 | error | toolkit | An unused allowlist entry can be verified, because its file was fully scanned. | Make the file readable as UTF-8 and free of conflicts, or remove the entry. |
+| AAT-STRUCT-010 | error | toolkit | Every required file exists and is not a link. | Create a regular file as the message describes. |
+| AAT-STRUCT-011 | error | toolkit | There is no symbolic link, junction or submodule. | Replace it with a regular file or directory. |
+| AAT-STRUCT-012 | error | toolkit | Every entry is a regular file or a directory. | Remove the pipe, socket, device or unreadable entry. |
+| AAT-STRUCT-013 | error | toolkit | A Markdown link stays inside the repository. | Point the link at a file in the repository or remove it. |
+| AAT-STRUCT-014 | error | toolkit | A Markdown link is not an absolute path. | Use a relative link. |
+| AAT-STRUCT-015 | error | claude or toolkit | A plugin or marketplace path has no `..` segment and stays inside the repository. | Use a path below the repository root. |
+| AAT-STRUCT-016 | error | toolkit | A plugin or marketplace path does not go through a link. | Use a path made of regular directories. |
+| AAT-STRUCT-020 | error | claude | Frontmatter opens on line 1 and is closed. | Put `---` on line 1 and again after the last field. |
+| AAT-STRUCT-021 | error | claude | Frontmatter lines can be parsed, an inline list is closed, a value or list item that opens with a quote closes it, a quoted list item has no text after its closing quote other than a comment or a mapping colon and value, and a plain value has no colon followed by a space. | Correct the line, close the quote or quote the value. |
+| AAT-STRUCT-022 | error | claude | A frontmatter key appears once. | Remove the duplicate key. |
+| AAT-STRUCT-023 | error | toolkit | Frontmatter uses only the YAML subset that the validator reads, without tags, nested mappings or, in an inline list, a nested list or mapping with several entries. | Use a plain or quoted value, a block value or a list. |
+| AAT-STRUCT-024 | error | toolkit | Frontmatter uses only documented fields. | Correct or remove the field. |
+| AAT-STRUCT-025 | error | toolkit | The body after the frontmatter is not empty. | Write the instructions. |
+| AAT-STRUCT-028 | error | toolkit | Every skill directory has a SKILL.md. | Create SKILL.md or remove the directory. |
+| AAT-STRUCT-029 | error | toolkit | SKILL.md appears only directly in a skill directory. | Move or rename the file. |
+| AAT-STRUCT-030 | error | toolkit | A skill declares a name. | Add `name`. |
+| AAT-STRUCT-031 | error | claude | A skill name has no character that Claude Code refuses. | Use lowercase letters, digits and single hyphens. |
+| AAT-STRUCT-032 | error | toolkit | A skill name uses lowercase letters, digits and single hyphens. | Rename the skill. |
+| AAT-STRUCT-033 | error | toolkit | A skill name is within the Agent Skills length limit. | Shorten the name. |
+| AAT-STRUCT-034 | error | toolkit | A skill name equals its directory name. | Rename the skill or its directory. |
+| AAT-STRUCT-035 | error | toolkit | A skill declares a description. | Add `description`. |
+| AAT-STRUCT-036 | error | toolkit | A skill description is within the Agent Skills length limit. | Shorten the description. |
+| AAT-STRUCT-037 | error | claude | The description plus `when_to_use` fits in the skill listing. | Shorten one of the two. |
+| AAT-STRUCT-038 | warning | claude | SKILL.md stays within the recommended number of lines. | Move detail to a linked supporting file. |
+| AAT-STRUCT-039 | error | toolkit | Every supporting file is linked from SKILL.md. | Link the file or remove it. |
+| AAT-STRUCT-040 | error | claude | An agent declares a name. | Add `name`. |
+| AAT-STRUCT-041 | error | claude | An agent name is within the Claude Code length limit, does not start with a hyphen and has no colon. | Rename the agent. |
+| AAT-STRUCT-042 | error | toolkit | An agent name uses lowercase letters, digits and single hyphens. | Rename the agent. |
+| AAT-STRUCT-043 | error | toolkit | An agent name equals its file name without the extension. | Rename the agent or its file. |
+| AAT-STRUCT-044 | error | claude | An agent declares a description. | Add `description`. |
+| AAT-STRUCT-045 | error | toolkit | An agent lists its tools and the list is not empty. | Add `tools` with the read-only tools it needs. |
+| AAT-STRUCT-046 | error | toolkit | Every agent tool is read-only or has a written reason. | Remove the tool or add a reason to `AGENT_TOOL_EXCEPTIONS`. |
+| AAT-STRUCT-047 | error | toolkit | An agent does not use a field that Claude Code ignores for plugin subagents. | Remove the field. |
+| AAT-STRUCT-048 | error | toolkit | A skill that an agent preloads exists in this repository. | Correct the skill name or add the skill. |
+| AAT-STRUCT-050 | error | claude | The plugin manifest and the marketplace file are valid JSON objects. | Correct the JSON. |
+| AAT-STRUCT-051 | error | toolkit | A JSON object key appears once. | Remove the duplicate key. |
+| AAT-STRUCT-052 | error | toolkit | JSON has no NaN or Infinity constant. | Use a standard JSON value. |
+| AAT-STRUCT-053 | error | claude | The plugin manifest, the marketplace and each plugin entry have a nonblank name. | Add `name`. |
+| AAT-STRUCT-054 | error | claude or toolkit | A required manifest field is present, and text fields are nonblank strings. | Add or correct the field that the message names. |
+| AAT-STRUCT-055 | error | claude or toolkit | The plugin author or marketplace owner is an object with a nonblank name. | Use an object with `name`. |
+| AAT-STRUCT-056 | error | toolkit | `homepage` and `repository` start with `https://`. | Use an https address or remove the field. |
+| AAT-STRUCT-057 | error | toolkit | The plugin manifest has no key for a component this toolkit does not ship. | Remove the key. |
+| AAT-STRUCT-058 | error | toolkit | The plugin manifest has no forbidden key. | Remove the key and read [compatibility.md](compatibility.md). |
+| AAT-STRUCT-059 | error | toolkit | The plugin manifest and the marketplace use only known keys. | Correct or remove the key. |
+| AAT-STRUCT-060 | error | toolkit | The `skills` path and the plugin entry `source` have their one accepted value. | Use the value in the message. |
+| AAT-STRUCT-061 | error | claude or toolkit | `agents` and `plugins` are lists, and each plugin entry is an object. | Correct the JSON type. |
+| AAT-STRUCT-062 | error | toolkit | Each `agents` entry is a Markdown file directly in the agents directory. | Correct the entry. |
+| AAT-STRUCT-063 | error | toolkit | The marketplace lists exactly one plugin. | Keep one entry. |
+| AAT-STRUCT-064 | error | claude or toolkit | A plugin or marketplace path is a string that starts with `./` and has no null character. | Correct the path. |
+| AAT-STRUCT-070 | error | toolkit | The plugin and marketplace names use lowercase letters, digits and single hyphens. | Correct the name. |
+| AAT-STRUCT-071 | error | toolkit | No two agents have the same name. | Rename one agent. |
+| AAT-STRUCT-072 | error | toolkit | No `agents` entry appears twice. | Remove the duplicate entry. |
+| AAT-STRUCT-073 | error | toolkit | There is no CLAUDE.md at the plugin root. | Keep maintainer instructions in `.claude/CLAUDE.md`. |
+| AAT-STRUCT-074 | error | toolkit | No top-level skills or agents directory duplicates the canonical copy. | Remove the directory. |
+| AAT-STRUCT-080 | error | toolkit | A relative Markdown link resolves. | Correct the link or add the file. |
+| AAT-STRUCT-081 | error | toolkit | The target of a Markdown link can be checked. | Fix the permissions or the link. |
+| AAT-STRUCT-082 | error | toolkit | A link in a skill stays inside that skill directory. | Move the target into the skill or remove the link. |
+| AAT-STRUCT-083 | error | toolkit | The target of a plugin or marketplace path exists and has the expected type. A linked plugin.json does not count for the marketplace source. | Correct the path or add the target. |
+| AAT-STRUCT-084 | error | toolkit | Every agent file is listed in the plugin manifest. | Add the file to `agents`. |
+| AAT-STRUCT-085 | error | toolkit | The plugin entry name equals the plugin manifest name. | Make the names equal. |
+| AAT-STRUCT-086 | error | toolkit | Markdown has no author machine path, sibling planning folder or superseded path. | Use a portable path or a placeholder. |
+| AAT-STRUCT-087 | error | toolkit | A reusable asset does not name an example app or feature. | Use a placeholder. |
+| AAT-STRUCT-090 | error | toolkit | No Android or Gradle project file is bundled. | Move the application to its own repository. |
+| AAT-STRUCT-091 | error | toolkit | No private path is in the publishable file set. | Remove the file or ignore it in git. |
+| AAT-STRUCT-092 | error | toolkit | The git index has no unmerged entry. | Resolve the conflict. |
+| AAT-STRUCT-093 | error | toolkit | The staged copy of a file can be read. | Stage the file again or repair the repository. |
+| AAT-STRUCT-094 | error | toolkit | No publishable file holds a likely secret. | Remove the value, and rotate it if it is real. |
+| AAT-STRUCT-095 | error | toolkit | A distributable asset holds no maintainer or private file. | Move the file out of the asset. |
+| AAT-STRUCT-096 | error | toolkit | The agents directory holds only top-level Markdown files. | Move or remove the entry. |
+| AAT-STRUCT-097 | error | toolkit | Every file a consumer copies is in the publishable file set. | Add the file to git or remove it. |
+| AAT-STRUCT-098 | error | toolkit | An allowlist entry is for a secret rule and has a reason. | Correct or remove the entry. |
+| AAT-STRUCT-099 | error | toolkit | An allowlist entry for a fully scanned file suppresses a current finding. | Remove the entry. |

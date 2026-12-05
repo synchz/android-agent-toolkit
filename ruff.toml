@@ -1,0 +1,10 @@
+# Lint only; see docs/ci.md. Ruff is a developer and CI tool and is never
+# imported by scripts/*.py.
+required-version = "==0.17.6"
+target-version = "py311"
+
+[lint]
+# An explicit set, so a Ruff upgrade does not change which rules run.
+select = ["E4", "E7", "E9", "F"]
+# Existing code assigns lambdas (E731) and uses `l` as a name (E741).
+ignore = ["E731", "E741"]

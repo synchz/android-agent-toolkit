@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+"""Tests for aat.py.
+
+Usage:
+    python scripts/test_aat.py
+
+Each test works on a temporary copy of the toolkit. `claude` is always a stub
+or absent. No network. Standard library only.
+"""
+
+import argparse
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import aat  # noqa: E402
+import check_claude_code  # noqa: E402
+import validate_toolkit  # noqa: E402
+from test_validate_toolkit import (  # noqa: E402
+    FixtureBase, HAS_GIT, git_env, scrubbed_git_environ)
+
+TESTED = check_claude_code.TESTED_VERSIONS[0]
+UNTESTED = "0.0.1"
+COMMANDS = ("validate", "doctor")
+FORMATS = ("text", "json")
+CLI_DOC = ROOT / "docs" / "cli.md"
+
+
+def snapshot(top):
+    """{path: (mode, size, sha256)} of everything under top."""
+    found = {}
+    for current, dirs, files in os.walk(str(top)):
+        for name in dirs + files:
+            path = Path(current, name)
+            info = path.lstat()
+            digest = size = None
+            if path.is_file() and not path.is_symlink():
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                size = info.st_size
+            found[str(path)] = (info.st_mode, size, digest)
+    return found
+
+
+def parsers():
+    """{command: parser}, with "" for the top level."""
+    top = aat.build_parser()
+    found = {"": top}
+    for action in top._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            found.update(action.choices)
+    return found
+
+
+def options(parser):
+    return [o for action in parser._actions for o in action.option_strings]
+
+
+class CliBase(FixtureBase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(self._tmp.name)
+
+    def env(self, path=None):
+        """Environment without git redirection or bytecode settings."""
+        env = {k: v for k, v in git_env().items() if not k.startswith("PYTHON")}
+        if path is not None:
+            env["PATH"] = str(path)
+        return env
+
+    def empty_path(self):
+        path = self.tmp / "empty-bin"
+        path.mkdir(exist_ok=True)
+        return path
+
+    def stub(self, body=None, version=TESTED):
+        """A PATH directory holding only a `claude` stub."""
+        if os.name != "posix":
+            self.skipTest("the stub is a shell script")
+        path = self.tmp / "stub-bin"
+        path.mkdir(exist_ok=True)
+        claude = path / "claude"
+        claude.write_text("#!/bin/sh\n%s\n" % (
+            body or "echo '%s (Claude Code)'" % version), encoding="utf-8")
+        claude.chmod(0o755)
+        return path
+
+    def aat(self, *args, env=None, script=None, **kwargs):
+        return subprocess.run(
+            [sys.executable, str(script or SCRIPTS / "aat.py")] + [str(a) for a in args],
+            capture_output=True, env=self.env() if env is None else env, **kwargs)
+
+    def direct(self, root, fmt, env=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "validate_toolkit.py"),
+             "--root", str(root), "--format", fmt],
+            capture_output=True, env=self.env() if env is None else env)
+
+    def in_process(self, *args, path=None):
+        """(code, stdout, stderr) of aat.main in this process."""
+        out, err = io.StringIO(), io.StringIO()
+        with scrubbed_git_environ(), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            if path is not None:
+                os.environ["PATH"] = str(path)
+            try:
+                code = aat.main([str(a) for a in args])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def doctor(self, path, root=None):
+        """(code, {id: check}, document) of doctor --format json in process."""
+        code, out, err = self.in_process(
+            "doctor", "--root", root or self.fixture, "--format", "json", path=path)
+        self.assertEqual(err, "")
+        document = json.loads(out)
+        return code, {c["id"]: c for c in document["checks"]}, document
+
+    def assert_refused(self, done, *private):
+        """Exit 2, nothing on stdout, one stderr line with nothing private."""
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(done.stdout, b"")
+        err = os.fsdecode(done.stderr)
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(err.startswith("aat: "), err)
+        for text in ("Traceback", str(self.tmp)) + private:
+            self.assertNotIn(text, err)
+
+    def assert_same_as_direct(self, root, code, env=None):
+        for fmt in FORMATS:
+            with self.subTest(format=fmt):
+                done = self.aat("validate", "--root", root, "--format", fmt, env=env)
+                direct = self.direct(root, fmt, env=env)
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                self.assertEqual(direct.returncode, code)
+                self.assertEqual(done.stdout, direct.stdout)
+                self.assertEqual(done.stderr, b"")
+
+
+class VersionAndHelpCase(CliBase):
+    def version(self):
+        return self.aat("--version", script=self.fixture / "scripts" / "aat.py")
+
+    def assert_version(self, expected):
+        done = self.version()
+        self.assertEqual((done.returncode, done.stdout, done.stderr),
+                         (0, ("aat %s" % expected).encode() + os.linesep.encode(), b""))
+
+    def test_version_is_the_manifest_version(self):
+        manifest = json.loads((self.fixture / ".claude-plugin/plugin.json")
+                              .read_text(encoding="utf-8"))
+        self.assert_version(manifest["version"])
+
+    def test_unusable_version_is_unknown(self):
+        for name, text in {
+                "missing": "{}", "number": '{"version": 1}',
+                "null": '{"version": null}', "empty": '{"version": ""}',
+                "two lines": '{"version": "1\\n2"}',
+                "escape": '{"version": "\\u001b[31m1"}',
+                "surrogate": '{"version": "\\ud800"}',
+                "not an object": "[]", "malformed": "{", "deep": "[" * 200000,
+                "constant": '{"version": "1", "x": NaN}',
+                "infinity": '{"version": "1", "x": -Infinity}'}.items():
+            with self.subTest(name):
+                self.write(".claude-plugin/plugin.json", text)
+                self.assert_version("unknown")
+        (self.fixture / ".claude-plugin/plugin.json").write_bytes(b"\xff\xfe")
+        self.assert_version("unknown")
+        (self.fixture / ".claude-plugin/plugin.json").unlink()
+        self.assert_version("unknown")
+
+    def test_long_version_is_one_line(self):
+        long = "1.0.0-" + "a " * 200 + "b"
+        self.write(".claude-plugin/plugin.json", json.dumps({"version": long}))
+        self.assert_version(long)
+
+    def test_help_lists_every_option(self):
+        found = parsers()
+        every = set().union(*(options(p) for p in found.values()))
+        for command, parser in found.items():
+            with self.subTest(command):
+                done = self.aat(*([command] if command else []), "--help")
+                self.assertEqual((done.returncode, done.stderr), (0, b""))
+                for option in every if not command else options(parser):
+                    self.assertIn(option, done.stdout.decode())
+        self.assertEqual(set(found), {""} | set(COMMANDS))
+
+
+class UsageCase(CliBase):
+    def test_usage_errors(self):
+        private = str(self.outside("private-name"))
+        root = ["--root", str(self.fixture)]
+        cases = [[], [private], ["--" + private], ["--version=" + private]]
+        for command in COMMANDS:
+            cases += [[command], [command, "--root"],
+                      [command] + root + [private],
+                      [command] + root + ["--bogus=" + private],
+                      [command] + root + ["--format", private],
+                      [command] + root + ["--format", "JSON"],
+                      [command] + root + ["--form", "json"],
+                      [command] + root + ["x\ny"]]
+        for args in cases:
+            with self.subTest(args=args):
+                self.assert_refused(self.aat(*args), "private-name")
+
+    def test_usage_messages_are_specific(self):
+        root = ["--root", self.fixture]
+        for args, text in (
+                (["validate"], "required: --root"), (["bogus"], "unknown command"),
+                (["doctor", "--root"], "argument --root: expected one argument"),
+                (["doctor"] + root + ["--format", "xml"], "invalid --format value"),
+                (["doctor"] + root + ["--bogus"], "unknown option")):
+            with self.subTest(args=args):
+                self.assertIn(text, self.in_process(*args)[2])
+
+
+class RootCase(CliBase):
+    def assert_bad_root(self, root, text):
+        for command in COMMANDS:
+            with self.subTest(command=command, root=str(root)):
+                done = self.aat(command, "--root=" + str(root))
+                self.assert_refused(done)
+                self.assertIn(text, done.stderr.decode())
+
+    def test_bad_roots(self):
+        regular = self.outside("file")
+        regular.write_text("x", encoding="utf-8")
+        self.assert_bad_root(self.tmp / "absent", "does not exist")
+        self.assert_bad_root("", "does not exist")
+        self.assert_bad_root(regular, "not a directory")
+        self.assert_bad_root(regular / "below", "not a directory")
+
+    def test_root_with_a_nul_is_refused(self):
+        for command in COMMANDS:
+            code, out, err = self.in_process(command, "--root", "a\0b")
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("root cannot be read", err)
+
+    def test_unreadable_root(self):
+        closed = self.tmp / "closed"
+        closed.mkdir()
+        closed.chmod(0)
+        try:
+            if os.access(closed, os.R_OK):
+                self.skipTest("file permissions are not enforced here")
+            self.assert_bad_root(closed, "cannot be read")
+        finally:
+            closed.chmod(0o700)  # before tearDown, which runs before cleanups
+
+    def test_linked_root_is_the_target(self):
+        link = self.tmp / "link"
+        self.symlink("../link", self.fixture)
+        stub = self.env(self.stub())
+        for fmt in FORMATS:
+            for command in COMMANDS:
+                with self.subTest(command=command, format=fmt):
+                    linked, target = [
+                        self.aat(command, "--root", root, "--format", fmt, env=stub)
+                        for root in (link, self.fixture)]
+                    self.assertEqual(linked.returncode, 0, linked.stdout)
+                    self.assertEqual(linked.stdout, target.stdout)
+        self.append("docs/architecture.md", "\n[x](no-such-file.md)\n")
+        self.assert_same_as_direct(link, 1)
+
+    def test_bad_links(self):
+        regular = self.outside("file")
+        regular.write_text("x", encoding="utf-8")
+        self.symlink("../dangling", self.tmp / "absent")
+        self.symlink("../loop", self.tmp / "loop")
+        self.symlink("../to-file", regular)
+        self.assert_bad_root(self.tmp / "dangling", "does not exist")
+        self.assert_bad_root(self.tmp / "loop", "cannot be read")
+        self.assert_bad_root(self.tmp / "to-file", "not a directory")
+
+    def test_root_with_spaces_or_a_leading_dash(self):
+        spaced = self.tmp / "with some spaces" / "tool kit"
+        shutil.copytree(self.fixture, spaced)
+        shutil.copytree(self.fixture, self.tmp / "-dash")
+        self.assert_same_as_direct(spaced, 0)
+        env = self.env(self.stub())
+        plain = self.aat("doctor", "--root", self.fixture, env=env)
+        for root in (spaced, "-dash"):
+            done = self.aat("doctor", "--root=" + str(root), env=env, cwd=self.tmp)
+            self.assertEqual((done.returncode, done.stdout, done.stderr),
+                             (0, plain.stdout, b""))
+        done = self.aat("validate", "--root=-dash", cwd=self.tmp)
+        self.assertEqual((done.returncode, done.stderr), (0, b""), done.stdout)
+
+
+class ValidateCase(CliBase):
+    def test_valid_tree(self):
+        self.assert_same_as_direct(self.fixture, 0)
+
+    def test_invalid_tree(self):
+        (self.fixture / ".claude-plugin/plugin.json").unlink()
+        self.append("docs/architecture.md", "\n[x](no-such-file.md)\n")
+        self.assert_same_as_direct(self.fixture, 1)
+        found = json.loads(self.aat("validate", "--root", self.fixture,
+                                    "--format", "json").stdout)
+        self.assertIn("AAT-STRUCT-080", [d["ruleId"] for d in found["diagnostics"]])
+
+    def test_default_format_is_text(self):
+        self.assertEqual(self.aat("validate", "--root", self.fixture).stdout,
+                         self.direct(self.fixture, "text").stdout)
+
+    def test_claude_is_not_needed(self):
+        env = self.env(self.empty_path())
+        self.assert_same_as_direct(self.fixture, 0, env=env)
+        for fmt in FORMATS:
+            self.assertEqual(
+                self.aat("validate", "--root", self.fixture, "--format", fmt, env=env).stdout,
+                self.aat("validate", "--root", self.fixture, "--format", fmt).stdout)
+        done = self.aat("doctor", "--root", self.fixture, env=env)
+        self.assertEqual(done.returncode, 3)
+        self.assertIn(b"claude MISSING ", done.stdout)
+
+
+class DoctorCase(CliBase):
+    def test_document(self):
+        code, checks, document = self.doctor(self.stub())
+        self.assertEqual(set(document), {"schemaVersion", "tool", "ok", "checks"})
+        self.assertIs(type(document["schemaVersion"]), int)
+        self.assertEqual((document["schemaVersion"], document["tool"]), (1, "aat doctor"))
+        self.assertIs(document["ok"], True)
+        self.assertEqual([(c["id"], c["required"]) for c in document["checks"]],
+                         [("python", True), ("platform", False), ("root", True),
+                          ("git", False), ("claude", True)])
+        for check in document["checks"]:
+            self.assertEqual(set(check), {"id", "required", "status", "detail"})
+            self.assertIs(type(check["required"]), bool)
+            self.assertIsInstance(check["detail"], str)
+            self.assertIn(check["status"], aat.STATUSES)
+        self.assertEqual(code, 0)
+
+    def test_text_lines(self):
+        code, out, err = self.in_process("doctor", "--root", self.fixture, path=self.stub())
+        lines = out.splitlines()
+        self.assertEqual((code, err, len(lines)), (0, "", 6))
+        for line, name in zip(lines, ("python", "platform", "root", "git", "claude")):
+            self.assertRegex(line, r"^%s (%s) .+ \((not )?required\)$"
+                             % (name, "|".join(aat.STATUSES)))
+        self.assertTrue(lines[-1].startswith("summary: 0 required"))
+
+    def assert_claude(self, path, status, code):
+        got, checks, document = self.doctor(path)
+        self.assertEqual((got, checks["claude"]["status"], document["ok"]),
+                         (code, status, code == 0))
+        self.assertNotIn(str(self.tmp), json.dumps(document))
+        return checks["claude"]["detail"]
+
+    def test_claude_missing(self):
+        self.assert_claude(self.empty_path(), "MISSING", 3)
+
+    def test_claude_versions(self):
+        self.assertIn(TESTED, self.assert_claude(self.stub(), "OK", 0))
+        self.assertNotIn(UNTESTED, check_claude_code.TESTED_VERSIONS)
+        for version in (UNTESTED, TESTED + "-beta.1"):
+            self.assertIn(version, self.assert_claude(
+                self.stub(version=version), "UNVERIFIED", 0))
+
+    def test_claude_unreadable_version_is_unknown(self):
+        for body in ("echo '%s'; exit 1" % TESTED, "echo 'Marker7Q v1'", ":",
+                     "echo '%s' >&2" % TESTED, r"printf '\377\376'",
+                     r"printf '1.2.\331\243\n'"):  # a non-ASCII digit
+            with self.subTest(body):
+                detail = self.assert_claude(self.stub(body), "UNKNOWN", 3)
+                self.assertNotIn("Marker7Q", detail)
+
+    def test_claude_probe_failures_are_unknown(self):
+        path = self.stub()
+        for failure in (subprocess.TimeoutExpired(["Marker7Q"], 1),
+                        PermissionError(13, "Marker7Q"),
+                        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "Marker7Q"),
+                        ValueError("Marker7Q")):
+            with self.subTest(failure=type(failure).__name__), \
+                    mock.patch.object(subprocess, "run", side_effect=failure):
+                self.assertNotIn("Marker7Q", self.assert_claude(path, "UNKNOWN", 3))
+
+    def test_python_below_the_minimum(self):
+        path = self.stub()
+        for version, status, code in (((3, 10, 9), "UNSUPPORTED", 3),
+                                      ((3, 11, 0), "OK", 0)):
+            with mock.patch.object(sys, "version_info", version + ("final", 0)):
+                parts = aat._python_check()
+            with mock.patch.object(aat, "_python_check", return_value=parts):
+                got, checks, _ = self.doctor(path)
+            self.assertEqual((got, checks["python"]["status"]), (code, status))
+
+    def test_platforms(self):
+        path = self.stub()
+        for system, status in (("Linux", "OK"), ("Darwin", "OK"),
+                               ("Windows", "UNVERIFIED"), ("", "UNVERIFIED")):
+            with mock.patch.object(aat.platform, "system", return_value=system):
+                code, checks, _ = self.doctor(path)
+            self.assertEqual((code, checks["platform"]["status"]), (0, status))
+
+    def test_git_is_informational(self):
+        path = self.stub()
+        code, checks, _ = self.doctor(path)
+        self.assertEqual((code, checks["git"]["status"]), (0, "MISSING"))
+        git = path / "git"
+        git.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        git.chmod(0o755)
+        self.assertEqual(self.doctor(path)[1]["git"]["status"], "OK")
+
+
+class OutputCase(CliBase):
+    def test_output_is_one_plain_stable_document(self):
+        env = self.env(self.stub())
+        for command in COMMANDS:
+            for fmt in FORMATS:
+                with self.subTest(command=command, format=fmt):
+                    first, second = [
+                        self.aat(command, "--root", self.fixture, "--format", fmt, env=env)
+                        for _ in range(2)]
+                    self.assertEqual((first.returncode, first.stderr), (0, b""))
+                    self.assertEqual(first.stdout, second.stdout)
+                    self.assertNotIn(b"\x1b", first.stdout)
+                    if fmt == "json":
+                        text = first.stdout.decode("ascii")
+                        self.assertIsInstance(json.loads(text), dict)
+                        self.assertTrue(text.startswith("{") and text.rstrip("\r\n").endswith("}"))
+
+    @unittest.skipUnless(os.path.exists("/dev/full"), "no /dev/full here")
+    def test_unwritable_stdout_exits_3(self):
+        for args in (["--version"], ["--help"], ["validate", "--root", self.fixture],
+                     ["doctor", "--root", self.fixture]):
+            with self.subTest(args=args), open("/dev/full", "wb") as full:
+                done = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "aat.py")] + [str(a) for a in args],
+                    stdout=full, stderr=subprocess.PIPE, env=self.env(self.stub()))
+                self.assertEqual((done.returncode, done.stderr.splitlines()),
+                                 (3, [b"aat: internal error (OSError)"]))
+
+
+class ExitCodeCase(CliBase):
+    def test_every_documented_code(self):
+        good, bad = self.fixture, self.tmp / "bad"
+        shutil.copytree(good, bad)
+        (bad / "README.md").unlink()
+        found, empty = self.stub(), self.empty_path()
+        for command, root, path, code in (
+                ("validate", good, found, 0), ("validate", bad, found, 1),
+                ("validate", self.tmp / "absent", found, 2),
+                ("doctor", good, found, 0), ("doctor", good, empty, 3),
+                ("doctor", bad, found, 0),
+                ("doctor", self.tmp / "absent", found, 2)):
+            for fmt in FORMATS:
+                with self.subTest(command=command, code=code, format=fmt):
+                    self.assertEqual(self.in_process(
+                        command, "--root", root, "--format", fmt, path=path)[0], code)
+        for args, code in ((["--version"], 0), (["--help"], 0), (["--bogus"], 2)):
+            self.assertEqual(self.in_process(*args)[0], code)
+
+    def test_internal_errors_exit_3(self):
+        secret = RuntimeError("secret /abs/path")
+        for target, name, command in (
+                (aat, "run_validate", "validate"), (aat, "run_doctor", "doctor"),
+                (validate_toolkit, "main", "validate"),
+                (aat, "doctor_checks", "doctor"), (aat, "toolkit_version", None),
+                (aat, "build_parser", "doctor")):
+            args = [command, "--root", self.fixture] if command else ["--version"]
+            with self.subTest(name=name), \
+                    mock.patch.object(target, name, side_effect=secret):
+                self.assertEqual(self.in_process(*args), (
+                    3, "", "aat: internal error (RuntimeError)\n"))
+
+    def test_missing_validator_exits_3(self):
+        (self.fixture / "scripts/validate_toolkit.py").unlink()
+        done = self.aat("validate", "--root", self.fixture,
+                        script=self.fixture / "scripts/aat.py")
+        self.assertEqual((done.returncode, done.stdout, done.stderr.splitlines()),
+                         (3, b"", [b"aat: internal error (ModuleNotFoundError)"]))
+
+    def test_keyboard_interrupt_is_not_caught(self):
+        with mock.patch.object(aat, "run_doctor", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.in_process("doctor", "--root", self.fixture)
+
+    def test_validator_internal_error_stays_1(self):
+        for fmt in FORMATS:
+            with mock.patch.object(validate_toolkit.Validator, "check_markdown",
+                                   side_effect=RuntimeError("secret /abs/path")):
+                code, out, err = self.in_process(
+                    "validate", "--root", self.fixture, "--format", fmt)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn("AAT-STRUCT-001", out)
+            self.assertNotIn("secret", out)
+
+    @unittest.skipUnless(HAS_GIT, "needs git with the read options")
+    def test_validator_environment_errors_stay_1(self):
+        self.git_init()
+        for fmt in FORMATS:
+            code, out, err = self.in_process(
+                "validate", "--root", self.fixture, "--format", fmt, path=self.empty_path())
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn("AAT-STRUCT-002", out)
+
+    def test_validator_root_open_error_stays_1(self):
+        for fmt in FORMATS:
+            with mock.patch.object(validate_toolkit, "_pinned_root",
+                                   side_effect=PermissionError(13, "secret")):
+                code, out, err = self.in_process(
+                    "validate", "--root", self.fixture, "--format", fmt)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn("AAT-STRUCT-004", out)
+
+
+class SiblingCase(CliBase):
+    """The bundled modules are used whatever sys.path and sys.modules hold."""
+
+    MODULES = {"validate": "validate_toolkit", "doctor": "check_claude_code"}
+
+    def shadow(self, name):
+        """(directory, marker): a module that records its import and exits 99."""
+        path = self.tmp / "shadow"
+        path.mkdir(exist_ok=True)
+        marker = self.tmp / (name + ".imported")
+        (path / (name + ".py")).write_text(
+            "open(%r, 'w').close()\nraise SystemExit(99)\n" % str(marker),
+            encoding="utf-8")
+        return path, marker
+
+    def assert_bundled(self, command, name, env_extra, *later):
+        """The result equals that of a clean process; the shadow never ran."""
+        path, marker = self.shadow(name)
+        # env() drops every PYTHON* variable, so these are set after it.
+        clean = self.env(self.stub())
+        env = dict(clean, **env_extra)
+        env["PYTHONPATH"] = os.pathsep.join([str(path)] + [str(p) for p in later])
+        for fmt in FORMATS:
+            with self.subTest(format=fmt):
+                args = (command, "--root", self.fixture, "--format", fmt)
+                plain, done = self.aat(*args, env=clean), self.aat(*args, env=env)
+                self.assertFalse(marker.exists(), "the shadow was imported")
+                self.assertEqual((done.returncode, done.stdout, done.stderr),
+                                 (0, plain.stdout, b""))
+
+    def assert_shadow_is_importable(self, name):
+        """Control: the shadow works, so its absence means something."""
+        path, marker = self.shadow(name)
+        env = dict(self.env(), PYTHONPATH=os.pathsep.join([str(path), str(SCRIPTS)]))
+        done = subprocess.run([sys.executable, "-B", "-c", "import " + name],
+                              capture_output=True, env=env, cwd=self.tmp)
+        self.assertEqual(done.returncode, 99, done.stderr)
+        self.assertTrue(marker.exists())
+
+    def test_shadow_control(self):
+        for name in self.MODULES.values():
+            self.assert_shadow_is_importable(name)
+
+    def test_shadow_validator_on_pythonpath_is_not_imported(self):
+        self.assert_bundled("validate", "validate_toolkit", {})
+
+    def test_shadow_checker_on_pythonpath_is_not_imported(self):
+        self.assert_bundled("doctor", "check_claude_code", {})
+
+    def test_shadow_validator_before_scripts_on_safe_path(self):
+        # PYTHONSAFEPATH: the script's directory is not put first by Python.
+        self.assert_bundled("validate", "validate_toolkit",
+                            {"PYTHONSAFEPATH": "1"}, SCRIPTS)
+
+    def test_shadow_checker_before_scripts_on_safe_path(self):
+        self.assert_bundled("doctor", "check_claude_code",
+                            {"PYTHONSAFEPATH": "1"}, SCRIPTS)
+
+    def test_shadow_before_later_scripts_in_process(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            path, marker = self.shadow(name)
+            others = [p for p in sys.path if p != str(SCRIPTS)]
+            with self.subTest(command=command), mock.patch.dict(sys.modules), \
+                    mock.patch.object(sys, "path", [str(path), str(SCRIPTS)] + others):
+                del sys.modules[name]
+                code, _, err = self.in_process(
+                    command, "--root", self.fixture, path=stub)
+                loaded = sys.modules[name].__file__
+            self.assertFalse(marker.exists(), "the shadow was imported")
+            self.assertEqual((code, err, loaded), (0, "", str(SCRIPTS / (name + ".py"))))
+
+    def test_wrongly_sourced_cached_module_is_not_used(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            elsewhere = types.ModuleType(name)
+            elsewhere.__file__ = str(self.shadow(name)[0] / (name + ".py"))
+            for label, cached in (("other file", elsewhere),
+                                  ("no file", types.ModuleType(name)),
+                                  ("blocked", None)):
+                with self.subTest(command=command, cached=label), \
+                        mock.patch.dict(sys.modules, {name: cached}):
+                    code, _, err = self.in_process(
+                        command, "--root", self.fixture, path=stub)
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertEqual(sys.modules[name].__file__,
+                                     str(SCRIPTS / (name + ".py")))
+
+    def test_bundled_cached_module_is_reused(self):
+        for module in (validate_toolkit, check_claude_code):
+            self.assertIs(aat._sibling(module.__name__), module)
+
+    def test_missing_bundled_module_does_not_fall_back(self):
+        stub = self.stub()
+        for command, name in self.MODULES.items():
+            path, marker = self.shadow(name)
+            (self.fixture / "scripts" / (name + ".py")).unlink()
+            env = dict(self.env(stub), PYTHONPATH=str(path))
+            done = self.aat(command, "--root", self.fixture, env=env,
+                            script=self.fixture / "scripts" / "aat.py")
+            self.assertFalse(marker.exists(), "the shadow was imported")
+            self.assertEqual((done.returncode, done.stdout, done.stderr.splitlines()),
+                             (3, b"", [b"aat: internal error (ModuleNotFoundError)"]))
+
+    def test_failed_load_restores_the_cache(self):
+        path = self.outside("broken")
+        path.mkdir()
+        (path / "broken_sibling.py").write_text("1 / 0\n", encoding="utf-8")
+        previous = types.ModuleType("broken_sibling")
+        with mock.patch.object(aat, "SCRIPTS", path), \
+                mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch.dict(sys.modules):
+            with self.assertRaises(ZeroDivisionError):
+                aat._sibling("broken_sibling")
+            self.assertNotIn("broken_sibling", sys.modules)
+            sys.modules["broken_sibling"] = previous
+            with self.assertRaises(ZeroDivisionError):
+                aat._sibling("broken_sibling")
+            self.assertIs(sys.modules["broken_sibling"], previous)
+
+
+class SideEffectCase(CliBase):
+    def test_nothing_is_written(self):
+        self.outside("sibling").write_text("x", encoding="utf-8")
+        env = self.env(self.stub())
+        script = self.fixture / "scripts" / "aat.py"
+        before = snapshot(self.tmp)
+        for command in COMMANDS:
+            for fmt in FORMATS:
+                with self.subTest(command=command, format=fmt):
+                    done = self.aat(command, "--root", self.fixture, "--format", fmt,
+                                    env=env, script=script, cwd=self.tmp)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertEqual(snapshot(self.tmp), before)
+        for args in (["--version"], ["--help"], ["validate"]):
+            self.aat(*args, env=env, script=script, cwd=self.tmp)
+        self.assertEqual(snapshot(self.tmp), before)
+        self.assertEqual(list(self.tmp.rglob("__pycache__")), [])
+
+    def test_read_only_workspace(self):
+        env = self.env(self.stub())
+        script = self.fixture / "scripts" / "aat.py"
+        run = lambda: [
+            (d.returncode, d.stdout, d.stderr) for d in (
+                self.aat(c, "--root", self.fixture, "--format", f, env=env, script=script)
+                for c in COMMANDS for f in FORMATS)]
+        writable = run()
+        modes = [(p, p.stat().st_mode) for p in
+                 [self.fixture] + sorted(self.fixture.rglob("*"))]
+        try:
+            for path, mode in modes:
+                path.chmod(mode & ~0o222)
+            if os.access(self.fixture, os.W_OK):
+                self.skipTest("file permissions are not enforced here")
+            before = snapshot(self.fixture)
+            self.assertEqual(run(), writable)
+            self.assertEqual([r[0] for r in writable], [0] * 4)
+            self.assertEqual(snapshot(self.fixture), before)
+        finally:  # before tearDown, which runs before cleanups
+            for path, mode in modes:
+                path.chmod(mode)
+
+    @unittest.skipUnless(HAS_GIT, "needs git with the read options")
+    def test_only_the_allowed_subprocesses_and_no_network(self):
+        self.git_init()
+        stub = self.stub()
+        path = str(stub) + os.pathsep + os.environ["PATH"]
+        git = os.path.realpath(shutil.which("git"))
+        root = str(self.fixture.resolve())
+        options_ = [git] + validate_toolkit.GIT_READ_OPTIONS
+        located = [git, "-C", root, "rev-parse"]
+        listing = options_ + ["-C", root, "ls-files", "-z"]
+        allowed = [located + ["--show-toplevel"], located + ["--absolute-git-dir"],
+                   located + ["--git-path", "index"], options_ + ["version"],
+                   listing + ["--stage"], listing + ["--others", "--exclude-standard"],
+                   options_ + ["-C", root, "cat-file", "--batch"]]
+        started, runs = [], []
+        real_run = subprocess.run
+
+        class Recorder(subprocess.Popen):
+            def __init__(self, args, *rest, **kwargs):
+                started.append((args, kwargs))
+                super().__init__(args, *rest, **kwargs)
+
+        def recording_run(*args, **kwargs):
+            runs.append((args, kwargs))
+            return real_run(*args, **kwargs)
+
+        # The git option probe is cached per process; run it again here.
+        validate_toolkit._git_supports_read_options.cache_clear()
+        with mock.patch.object(subprocess, "Popen", Recorder), \
+                mock.patch.object(subprocess, "run", recording_run), \
+                mock.patch.object(socket, "socket") as sockets:
+            code, out, _ = self.in_process("validate", "--root", self.fixture, path=path)
+            self.assertEqual(code, 0, out)
+            self.assertEqual([a for a, _ in started if a not in allowed], [])
+            self.assertTrue(started)
+            self.assertEqual([k for _, k in started if k.get("shell")], [])
+            del started[:], runs[:]
+            self.assertEqual(
+                self.in_process("doctor", "--root", self.fixture, path=path)[0], 0)
+        sockets.assert_not_called()
+        probe = [str(stub / "claude"), "--version"]
+        self.assertEqual([a for a, _ in started], [probe])
+        self.assertEqual([a for a, _ in runs], [(probe,)])
+        kwargs = runs[0][1]
+        self.assertIs(kwargs.get("shell", False), False)
+        self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(kwargs["timeout"], check_claude_code.TIMEOUT_SECONDS)
+
+
+class DocsCase(unittest.TestCase):
+    def test_docs_parity(self):
+        text = CLI_DOC.read_text(encoding="utf-8")
+        for command, parser in parsers().items():
+            self.assertIn(("aat " + command).strip(), text)
+            for option in options(parser):
+                self.assertRegex(text, r"(?<![\w-])%s(?![\w-])" % re.escape(option))
+        for status in aat.STATUSES:
+            self.assertRegex(text, r"\b%s\b" % status)
+        for code in (0, 1, 2, 3):
+            self.assertIn("\n| %d | " % code, text)
+        for rule in ("AAT-STRUCT-001", "AAT-STRUCT-002", "AAT-STRUCT-004"):
+            self.assertIn(rule, text)
+        for check in ("python", "platform", "root", "git", "claude"):
+            self.assertIn("| `%s` |" % check, text)
+
+    def test_readme_links_the_page(self):
+        self.assertIn("(docs/cli.md)", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

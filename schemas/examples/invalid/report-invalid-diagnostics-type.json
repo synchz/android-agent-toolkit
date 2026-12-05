@@ -1,0 +1,11 @@
+{
+  "diagnostics": {},
+  "fileSet": "tree",
+  "ok": false,
+  "schemaVersion": 1,
+  "summary": {
+    "errors": 1,
+    "warnings": 1
+  },
+  "tool": "validate_toolkit"
+}

@@ -1,0 +1,26 @@
+{
+  "diagnostics": [
+    {
+      "message": "must be a JSON object",
+      "path": ".claude-plugin/marketplace.json",
+      "ruleId": "AAT-STRUCT-050",
+      "severity": "fatal",
+      "source": "claude"
+    },
+    {
+      "message": "not scanned for secrets (not readable as UTF-8 text)",
+      "path": "docs/data.bin",
+      "ruleId": "AAT-STRUCT-005",
+      "severity": "warning",
+      "source": "toolkit"
+    }
+  ],
+  "fileSet": "tree",
+  "ok": false,
+  "schemaVersion": 1,
+  "summary": {
+    "errors": 1,
+    "warnings": 1
+  },
+  "tool": "validate_toolkit"
+}

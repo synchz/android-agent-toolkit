@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "android-agent-toolkit structural validation report, version 1",
+  "type": "object",
+  "required": ["schemaVersion", "tool", "ok", "fileSet", "summary", "diagnostics"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {"type": "integer", "const": 1},
+    "tool": {"const": "validate_toolkit"},
+    "ok": {"type": "boolean"},
+    "fileSet": {"enum": ["git", "tree", "unknown"]},
+    "summary": {
+      "type": "object",
+      "required": ["errors", "warnings"],
+      "additionalProperties": false,
+      "properties": {
+        "errors": {"type": "integer", "minimum": 0},
+        "warnings": {"type": "integer", "minimum": 0}
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/diagnostic"}
+    }
+  },
+  "$defs": {
+    "diagnostic": {
+      "type": "object",
+      "required": ["ruleId", "severity", "source", "path", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {"type": "string", "pattern": "^AAT-STRUCT-[0-9]{3}$", "maxLength": 14},
+        "severity": {"enum": ["error", "warning"]},
+        "source": {"enum": ["claude", "toolkit"]},
+        "path": {"type": "string", "pattern": "^[^/]"},
+        "message": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}
