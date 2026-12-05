@@ -167,11 +167,9 @@ class Context:
         if len(data) > max_bytes:
             return None, "file-too-large"
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None, "not-utf8"
-        if text.startswith("﻿"):
-            text = text[1:]
         return text.replace("\r\n", "\n").replace("\r", "\n"), ""
 
     def entries(self, rel_dir):
