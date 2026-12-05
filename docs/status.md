@@ -15,9 +15,9 @@ Last updated: 5 December 2026
 | Command line (`scripts/aat.py`) | Fixture tests in `scripts/test_aat.py`; stub `claude` only, see [cli.md](cli.md) | Not applicable | Not applicable |
 | JSON output schemas (`schemas/`) | Contract tests in `scripts/test_schemas.py`, see [schemas.md](schemas.md) | Not applicable | Not applicable |
 | Test suite and CI (`.github/workflows/ci.yml`) | One suite command, see [development.md](development.md); no GitHub Actions run recorded yet, see [ci.md](ci.md) | Not applicable | Not applicable |
-| Live smoke runner (`scripts/live_smoke.py`) | Deterministic tests in `scripts/test_live_smoke.py`, with a stub `claude` | No live run recorded | No |
+| Live smoke runner (`scripts/live_smoke.py`) | Deterministic tests in `scripts/test_live_smoke.py`, with a stub `claude` | Live run at `c6dcbb5` on 5 December 2026, overall PASS; see [verification/epic-1-release-candidate.md](verification/epic-1-release-candidate.md). No live run recorded at a later revision | No |
 | Plugin manifest (`.claude-plugin/plugin.json`) and local marketplace (`.claude-plugin/marketplace.json`) | Yes: toolkit validator and `claude plugin validate . --strict` exit 0 from the repository root, see [verification/plugin-manifest.md](verification/plugin-manifest.md) | No invocation | Not applicable |
-| Local plugin install (clean consumer workspace) | Not applicable | Discovery only, Claude Code 2.1.332, clean workspace; no invocation | No |
+| Local plugin install (clean consumer workspace) | Not applicable | Install, discovery and a skill and agent invocation in a minimal Android consumer skeleton at `c6dcbb5`, Claude Code 2.1.332; see [verification/epic-1-release-candidate.md](verification/epic-1-release-candidate.md) | No |
 | Local plugin install, removal, replacement and rollback | Documented blocks tested with a stub `claude` in `scripts/test_installation_docs.py` | No: CLI listing only, Claude Code 2.1.332, Linux, local scope, no session; see [verification/installation-lifecycle.md](verification/installation-lifecycle.md) | No |
 | Plugin loading (scratch copies, not this repository) | Not applicable | Discovery only, Claude Code 2.1.332; no invocation | Not applicable |
 
@@ -52,9 +52,11 @@ Python 3.11 and 3.13 that runs it on the working copy, reported only
 placeholder entries of the sandbox, none of them tracked. Still open: a
 validator and test run on a clean clone, the final
 regression suite, the CI result
-of the final head, a live skill and agent run at that revision, an install
-in a real Android consumer repository, and the maintainer's review of the
-release scope. Nothing has been published, tagged or released.
+of the final head, an Android build in a consumer, and the maintainer's
+review of the release scope. The live smoke runner, a skill and agent
+session, a local plugin install with invocation in a minimal Android
+consumer skeleton and the two strict validate commands passed at `c6dcbb5`
+on 5 December 2026. Nothing has been published, tagged or released.
 
 Plugin loading was tried on 1 December 2026 with copies of the assets in a
 scratch directory, not with this repository. A model's answer named the skill
@@ -66,9 +68,9 @@ Compatibility findings and the packaging recommendation are in
 
 ## Pending checks
 
-1. A live run of `scripts/live_smoke.py` with `--live`, recorded under
-   `docs/verification/`. It needs a signed-in Claude Code; see
-   [development.md](development.md).
+1. Done on 5 December 2026 at `c6dcbb5`: a live run of
+   `scripts/live_smoke.py` with `--live`, overall PASS; see
+   [verification/epic-1-release-candidate.md](verification/epic-1-release-candidate.md).
 2. The planning-only smoke test in
    [verification/smoke-test-architecture.md](verification/smoke-test-architecture.md),
    from a fresh session in this repository. It covers discovery, the skill up
@@ -77,8 +79,9 @@ Compatibility findings and the packaging recommendation are in
    Android code.
 3. Install the toolkit in a real Android consumer repository, by the local
    plugin path or by manual copy, following [installation.md](installation.md),
-   and check discovery there. Local plugin discovery in an empty workspace has
-   been observed. Manual-copy discovery has not been run, and neither has
+   and check discovery there. Local plugin install, discovery and a skill and
+   agent invocation passed in a minimal Android consumer skeleton at
+   `c6dcbb5`. Manual-copy discovery has not been run, and neither has
    discovery in a real Android app.
 4. A full run of the skill in the consumer repository, with Gradle results.
 

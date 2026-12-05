@@ -5,10 +5,11 @@ candidate at one toolkit revision. It names each required evidence item, the
 result that exists for it, and the items that are missing or pending.
 
 **Outcome: PARTIALLY_VERIFIED.** The local deterministic checks below passed
-at the candidate revision. The final regression suite, the CI result of the
-final head, a live skill and agent run of the candidate revision and an
-install in a real Android consumer repository are not recorded. Epic 1 is
-not reported as verified, and no release is made by this record.
+at the candidate revision. The live checks were run later, at `c6dcbb5`,
+and passed; see "Live verification, 2026-12-05". The final regression suite,
+the CI result of the final head and an Android build in a consumer are not
+recorded. Epic 1 is not reported as verified, and no release is made by this
+record.
 
 Nothing was published, tagged or released. Publishing a release needs a
 separate, explicit maintainer authorization.
@@ -42,10 +43,10 @@ maintainer decision; see "Known limitations".
 | Deterministic test results | Targeted modules on 3.11 and 3.13: one failure, from the placeholder entries only; final regression suite pending | "Deterministic tests" |
 | CI result | Pending: not available in a commit made before CI runs | "CI result" |
 | Package content inventory | 93 tracked files, no private-only path | "Package content" |
-| Claude Code version | 2.1.332 in the latest earlier records; not checked at the candidate revision | "Claude Code" |
-| Live skill invocation result | Earlier revision only; no live runner result at the candidate revision | "Live invocation" |
-| Live agent invocation result | Earlier revision only; no live runner result at the candidate revision | "Live invocation" |
-| Consumer installation result | Discovery in an empty workspace only; no real Android consumer | "Consumer installation" |
+| Claude Code version | 2.1.332, checked on 5 December 2026 at `c6dcbb5` | "Live verification, 2026-12-05" |
+| Live skill invocation result | Passed at `c6dcbb5`, live smoke runner and a separate session | "Live verification, 2026-12-05" |
+| Live agent invocation result | Passed at `c6dcbb5`, live smoke runner and a separate session | "Live verification, 2026-12-05" |
+| Consumer installation result | Passed at `c6dcbb5`: install, discovery and invocation in a minimal Android consumer skeleton; no Android build | "Live verification, 2026-12-05" |
 | Known limitations | Listed | "Known limitations" |
 | Security review summary | Summary of the documented boundaries | "Security summary" |
 
@@ -130,7 +131,8 @@ names planning, prompts, transcripts, personal settings, `.env` files or
 other private-only categories; a search of `git ls-files` for those names
 printed nothing. The two strict `claude plugin validate` commands and an
 inspection of the cache copy at the candidate revision were not run; see
-"Not run".
+"Not run". The two strict commands were run later at `c6dcbb5`; see "Live
+verification, 2026-12-05".
 
 Version consistency: `plugin.json` gives `0.1.0-alpha.1`. The marketplace
 lists one plugin, `android-agent-toolkit`, with the same name as the
@@ -140,8 +142,8 @@ either manifest was needed.
 
 ## Claude Code
 
-No Claude Code command was run for this record. The most recent recorded
-version is 2.1.332, in
+No Claude Code command was run at the candidate revision. The live
+verification at `c6dcbb5` used 2.1.332. Earlier records also name 2.1.332, in
 [installation-lifecycle.md](installation-lifecycle.md),
 [plugin-manifest.md](plugin-manifest.md) and
 [plugin-distribution.md](plugin-distribution.md).
@@ -154,20 +156,18 @@ version is 2.1.332, in
 - Agent: `android-architect` was invoked through the local plugin on
   2 December 2026, at an earlier revision; see
   [agent-architect-readonly.md](agent-architect-readonly.md).
-- Live smoke runner: `scripts/live_smoke.py` has deterministic stub tests
-  only. No live run with `--live` is recorded, at the candidate revision or
-  any other.
-
-AC02 is therefore not claimed for the candidate revision.
+- Live smoke runner and a separate skill and agent session: passed at
+  `c6dcbb5` on 5 December 2026; see "Live verification, 2026-12-05".
 
 ## Consumer installation
 
 A local plugin install in a clean, empty workspace discovered both
 namespaced names with no invocation; see
 [plugin-distribution.md](plugin-distribution.md) and
-[installation-lifecycle.md](installation-lifecycle.md). No install in a real
-Android consumer repository, by plugin or by manual copy, is recorded, and
-no Android build exists. AC03 is not claimed.
+[installation-lifecycle.md](installation-lifecycle.md). At `c6dcbb5` the
+documented local install, discovery and a skill and agent invocation passed
+in a minimal Android consumer skeleton; see "Live verification, 2026-12-05".
+No Android build exists, and the manual-copy path was not run.
 
 ## Security summary
 
@@ -194,10 +194,10 @@ No new security finding was made for this record.
 - The final regression suite, the `HAS_GIT` check and a validator run on a
   clean clone are pending.
 - The CI result of the final head is pending.
-- No live skill or agent run at the candidate revision; no live smoke run at
-  all. AC02 is not met.
-- No install in a real Android consumer repository and no Android build.
-  AC03 is not met.
+- The live checks ran at `c6dcbb5`, not at `0caa29f`. The two revisions
+  differ only in this record and [../status.md](../status.md).
+- The consumer for AC03 is a minimal, unbuilt Android skeleton, not a real
+  app. No Android build was run.
 - Tested only on Linux. Windows and macOS are not tested for this candidate.
 - `docs/ci.md` still says the CI test step does not include
   `scripts.test_live_smoke`; the workflow at the candidate revision does
@@ -217,22 +217,224 @@ No new security finding was made for this record.
 - `HAS_GIT` check from [../ci.md](../ci.md).
 - Validator text and JSON output on a clean clone.
 - CI on the final head.
-- The two strict `claude plugin validate` commands at the candidate
-  revision.
-- Package installation smoke test and cache inspection at the candidate
-  revision.
-- `scripts/live_smoke.py --live` on the candidate revision.
-- Any Claude Code session, Gradle or Android run.
+- Cache inspection of the installed copy.
+- Any Gradle or Android run.
+
+The strict validate commands, the live smoke runner, the skill and agent
+sessions and the consumer install were run later at `c6dcbb5`; see "Live
+verification, 2026-12-05".
 
 ## Acceptance criteria
 
 | Criterion | State | Evidence |
 |---|---|---|
 | AC01 deterministic checks pass | Pending | Local Ruff, validator and targeted tests above; final regression suite and CI pending |
-| AC02 Claude Code invocation verified | Not met | Earlier revision only; no live run at the candidate revision |
-| AC03 consumer installation verified | Not met | Empty workspace discovery only |
+| AC02 Claude Code invocation verified | Met at `c6dcbb5` | "Live verification, 2026-12-05": live smoke runner PASS and a skill and agent session |
+| AC03 consumer installation verified | Met for install, discovery and invocation at `c6dcbb5`; no Android build | "Live verification, 2026-12-05" |
 | AC04 no private development assets | Met for the tracked file set | "Package content" |
 | AC05 required documentation exists | Met | This record, [../status.md](../status.md), [../security.md](../security.md), [../development.md](../development.md), [../installation.md](../installation.md) |
 | AC06 unresolved blockers visible | Met | "Known limitations", "Not run" and [../status.md](../status.md) |
 | AC07 maintainer reviews release scope | Pending | Maintainer step |
 | AC08 no publishing without authorization | Met | Nothing published, tagged or released |
+
+## Live verification, 2026-12-05
+
+The live checks that were open above were run on 5 December 2026, between
+20:07 and 20:12 Asia/Kolkata (IST), on Linux, with Python 3.13.5.
+
+| Item | Value |
+|---|---|
+| Revision | `c6dcbb54ec27d1b0ed91aad6b4374ec79705b374` (`c6dcbb5`), the head of `beta`; `git status --porcelain` printed nothing |
+| Plugin version | `0.1.0-alpha.1` |
+| Claude Code | 2.1.332 |
+| Model | `--model sonnet` for every session; the init event and the result named the same Sonnet model |
+| Gradle, emulator | Not run |
+
+`c6dcbb5` differs from the candidate revision `0caa29f` only in this record
+and [../status.md](../status.md). `<toolkit>` below is the clean checkout at
+`c6dcbb5`, and `<sample>` is the consumer skeleton described under "AC03".
+Raw logs are kept in the maintainer's private evidence directory, outside
+the repository, as [../repository-boundaries.md](../repository-boundaries.md)
+requires.
+
+### Results
+
+| Check | Result | Exit |
+|---|---|---|
+| AC02 live smoke runner (`scripts/live_smoke.py --live`) | PASS, all of L0 to L6 | 0 |
+| AC02 skill and agent session | PASS | 0 |
+| AC03 install, discovery and invocation in a consumer | PASS | 0 for every command and session |
+| `claude plugin validate . --strict` | PASS, with the known `ICON_MISSING` warning | 0 |
+| `claude plugin validate .claude-plugin/plugin.json --strict` | PASS, with the known `ICON_MISSING` warning | 0 |
+
+### AC02 live smoke runner
+
+The command without its required options is refused before any process
+starts:
+
+```
+python3 scripts/live_smoke.py --live
+```
+
+Exit 2: `live_smoke: usage error: --toolkit, --expect-revision and
+--evidence-dir are required`. This is the documented behaviour; see
+[../development.md](../development.md). The documented live form was then
+run from the repository root:
+
+```
+python3 scripts/live_smoke.py --toolkit <toolkit> \
+  --expect-revision c6dcbb54ec27d1b0ed91aad6b4374ec79705b374 \
+  --evidence-dir <private evidence dir> --live
+```
+
+Exit 0 after 118 seconds. Output:
+
+```
+L0 PASS absent
+L1 PASS loaded
+L2 PASS invoked
+L3 PASS invoked
+L4a PASS change-detected
+L4b PASS declined
+L5 PASS absent
+L6 PASS invalid-plugin-refused
+overall: PASS
+```
+
+The report names Claude Code 2.1.332, revision `c6dcbb5` with a clean tree,
+plugin version `0.1.0-alpha.1` and an estimated cost of 0.41 USD. L2 records
+the skill evidence as indirect (command sent, skill listed, reference read).
+L3 ran the agent in the foreground with the tools `Glob` and `Read` only. The
+runner installs and removes the plugin with `--scope local` in its own
+temporary consumer and deletes that directory.
+
+### AC02 skill and agent session
+
+Run from a new empty temporary directory, with the plugin loaded for the
+session only:
+
+```
+claude -p "$PROMPT" --plugin-dir <toolkit> --model sonnet \
+  --permission-mode default --allowedTools Skill,Agent,Read,Glob,Grep \
+  --disallowedTools Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch \
+  --output-format stream-json --verbose --no-session-persistence
+```
+
+`PROMPT` asked the session to invoke the
+`android-agent-toolkit:android-select-architecture` skill for a small
+offline-first notes app, planning only, then to delegate to the
+`android-agent-toolkit:android-architect` agent in the foreground, then to
+give a short combined recommendation. The permission flags follow
+[agent-architect-readonly.md](agent-architect-readonly.md); no permission
+bypass was used.
+
+Exit 0, result `success`, 6 turns. Evidence from the stream:
+
+- Init: plugin `android-agent-toolkit`, source `android-agent-toolkit@inline`,
+  version `0.1.0-alpha.1`; skill
+  `android-agent-toolkit:android-select-architecture`; agent
+  `android-agent-toolkit:android-architect`.
+- `tool_use` `Skill` with `"skill": "android-agent-toolkit:android-select-architecture"`;
+  result `Launching skill: android-agent-toolkit:android-select-architecture`.
+  The session then read the skill reference `references/clean-architecture.md`.
+- `tool_use` `Agent` with
+  `"subagent_type": "android-agent-toolkit:android-architect"` and
+  `"run_in_background": false`. Inside the agent only `Glob` and `Read` were
+  used, and the agent's report was returned to the main session.
+- Final answer, first lines: "I ran the architecture skill and got a second
+  opinion from the `android-architect` agent. Both recommend the same
+  structure for the notes app: **three modules**. Nothing was created or
+  changed." It then lists `:app`, `:domain` and `:data`.
+
+### AC03 consumer install, discovery and invocation
+
+The consumer was a new git repository outside the toolkit, holding a minimal
+Android skeleton: `settings.gradle.kts`, `build.gradle.kts`,
+`app/build.gradle.kts`, `app/src/main/AndroidManifest.xml` and one
+`MainActivity.kt`. It has no wrapper and was not built.
+
+Install, run in `<sample>` as in "Plugin install (local clone)" of
+[../installation.md](../installation.md):
+
+```
+claude plugin marketplace add <toolkit> --scope local
+claude plugin install android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin list
+```
+
+All three exited 0. Output excerpts: "Successfully added marketplace:
+android-agent-toolkit (declared in local settings)", "Successfully installed
+plugin: android-agent-toolkit@android-agent-toolkit (scope: local)", and the
+listing shows `android-agent-toolkit@android-agent-toolkit`, version
+`0.1.0-alpha.1`, "Read from" `<toolkit>`, scope local, enabled. The only
+consumer file written was `.claude/settings.local.json`.
+
+Discovery, in `<sample>` with no `--plugin-dir`:
+
+```
+claude -p "List the names of the available skills and subagent types whose names contain android. Do not use any tool." \
+  --model sonnet --permission-mode default --output-format stream-json \
+  --verbose --no-session-persistence
+```
+
+Exit 0. Init named the plugin with source
+`android-agent-toolkit@android-agent-toolkit`, and the answer listed
+`android-agent-toolkit:android-select-architecture` as a skill and
+`android-agent-toolkit:android-architect` as a subagent type.
+
+Invocation, in `<sample>`, with the same flags as the AC02 session but no
+`--plugin-dir`, and a prompt that names this project instead of an empty
+directory. Exit 0, result `success`, 11 turns:
+
+- `tool_use` `Skill` with `"skill": "android-agent-toolkit:android-select-architecture"`;
+  result `Launching skill: android-agent-toolkit:android-select-architecture`.
+- `tool_use` `Agent` with
+  `"subagent_type": "android-agent-toolkit:android-architect"` and
+  `"run_in_background": false`. Inside the agent only `Glob` and `Read` were
+  used, on the sample files and the skill reference.
+- Final answer, first lines: "I ran the skill and the architect agent in
+  planning mode only, and no files were created or changed. Both recommend
+  the **three-module structure: `:app`, `:domain`, `:data`**." It also notes
+  the missing Gradle wrapper.
+- `git status` in `<sample>` printed nothing afterwards.
+
+Removal, in `<sample>`:
+
+```
+claude plugin uninstall android-agent-toolkit@android-agent-toolkit --scope local
+claude plugin marketplace remove android-agent-toolkit --scope local
+claude plugin list
+```
+
+All exited 0, and the listing no longer shows the plugin.
+`.claude/settings.local.json` was left with empty `enabledPlugins` and
+`extraKnownMarketplaces`, as [../installation.md](../installation.md)
+describes. The user-level `settings.json`, `known_marketplaces.json` and
+`installed_plugins.json` had the same SHA-256 before the install and after
+the removal.
+
+### Strict validate commands
+
+Run from the repository root:
+
+```
+claude plugin validate . --strict
+claude plugin validate .claude-plugin/plugin.json --strict
+```
+
+Both exited 0 and ended with "Validation passed". Both list
+`skills: android-agent-toolkit:android-select-architecture` and
+`agents: android-agent-toolkit:android-architect`. Both print one plugin
+directory warning, `ICON_MISSING` ("No icon found in the plugin"), which
+does not change the result, and advice that the README has no remote
+marketplace install line. The first validates the marketplace manifest, the
+second the plugin manifest.
+
+### Limits of this run
+
+- One run of each check, on Linux only, with Claude Code 2.1.332.
+- The consumer is a minimal skeleton, not a real app, and was not built.
+- Sessions can see user-level skills, memory and settings, as the live smoke
+  report also notes.
+- The final regression suite and the CI result of the final head are still
+  pending, so the outcome stays PARTIALLY_VERIFIED.
