@@ -42,6 +42,20 @@ from its row above. The first record, from 12 November 2026, is
 its sign-in block no longer applies. The boundary audit is recorded in
 [verification/repository-boundaries.md](verification/repository-boundaries.md).
 
+## Epic 1 release candidate
+
+**Partially verified.** The evidence for the foundation release candidate at
+revision `0caa29f`, plugin version `0.1.0-alpha.1`, is collected in
+[verification/epic-1-release-candidate.md](verification/epic-1-release-candidate.md).
+Ruff passed locally. The structural validator, and the one targeted test on
+Python 3.11 and 3.13 that runs it on the working copy, reported only
+placeholder entries of the sandbox, none of them tracked. Still open: a
+validator and test run on a clean clone, the final
+regression suite, the CI result
+of the final head, a live skill and agent run at that revision, an install
+in a real Android consumer repository, and the maintainer's review of the
+release scope. Nothing has been published, tagged or released.
+
 Plugin loading was tried on 1 December 2026 with copies of the assets in a
 scratch directory, not with this repository. A model's answer named the skill
 and agent when they were loaded as a plugin; neither was invoked. Commands and
