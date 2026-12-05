@@ -886,7 +886,11 @@ class LiveRunTests(unittest.TestCase):
         path.chmod(0o755)
 
     def env(self, **extra):
+        # A fixed account name: without LOGNAME, getpass falls back to the real
+        # account, and a common word there (for example "runner" on hosted CI)
+        # is also a word of the evidence format, so the leak scan refuses it.
         env = {"PATH": str(self.bin), "HOME": str(self.home), "TMPDIR": str(self.tmp),
+               "LOGNAME": "aat-stub-account", "USER": "aat-stub-account",
                "LC_ALL": "C", "STUB_LOG": str(self.log),
                "STUB_SCENARIO": str(self.scenario_path)}
         env.update(extra)
