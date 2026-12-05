@@ -1,6 +1,8 @@
 # Continuous integration
 
-`.github/workflows/ci.yml` runs the checks below. Run the same commands locally
+`.github/workflows/ci.yml` runs the checks below, with one difference: its
+test step does not yet include `scripts.test_live_smoke`, so CI runs the
+first five test modules of the suite command. Run all the commands locally
 before opening a pull request. Change this page and the workflow together.
 
 ## Commands
@@ -56,8 +58,9 @@ on `beta` is a GitHub repository setting; the workflow file cannot enforce it.
   are maintainer commands. They need the Claude Code CLI.
 - Live Claude Code sessions, `aat doctor` against a real `claude`, Gradle and
   Android emulator runs.
-- Live runs of `scripts/live_smoke.py`. The suite runs only its deterministic
-  tests, `scripts.test_live_smoke`, against a stub `claude`. The runner itself
+- Live runs of `scripts/live_smoke.py`. Its deterministic tests,
+  `scripts.test_live_smoke`, use a stub `claude`; they are part of the local
+  suite command and not yet of the CI test step. The runner itself
   starts no `claude` process without `--live`, and refuses to run when the
   `CI` environment variable is set. Live runs are maintainer runs and need no
   credential or secret in CI.

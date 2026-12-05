@@ -1,0 +1,154 @@
+# Local development
+
+How to set up, test and change the toolkit itself. This page is for
+contributors. If you want to use the toolkit in an Android app, start at the
+[README](../README.md) and [installation.md](installation.md) instead.
+
+Branching, review and release rules are in
+[CONTRIBUTING.md](../CONTRIBUTING.md). What may enter this public repository
+is in [repository-boundaries.md](repository-boundaries.md). Contributors who
+work with Claude Code also read `.claude/CLAUDE.md`, the maintainer
+instructions for this repository.
+
+## Requirements
+
+- A clone of this repository.
+- Python 3.11 or newer. The scripts and tests use the standard library only;
+  nothing is installed to run them. CI runs Python 3.11 and 3.13.
+- git 2.45 or newer to validate a git checkout and to run the git-backed
+  tests. The validator passes `--no-lazy-fetch` to its git reads. An exported
+  archive or plain directory needs no git.
+- Ruff 0.17.6, for lint only, installed outside this repository, for example
+  in a virtual environment: `pip install ruff==0.17.6`. `ruff.toml` refuses
+  any other version.
+
+No private repository, account, token, environment variable or network
+access beyond the clone is needed. Claude Code is not needed for the local
+checks below.
+
+## Setup
+
+```
+git clone <toolkit-url>
+cd android-agent-toolkit
+```
+
+Use `py` in place of `python` on Windows if that is how Python is installed.
+
+## Tests
+
+Run from the repository root. Each command must exit 0.
+
+```
+python -c "from scripts.test_validate_toolkit import HAS_GIT; raise SystemExit(not HAS_GIT)"
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke
+python scripts/validate_toolkit.py
+python scripts/validate_toolkit.py --format json
+ruff check --no-cache .
+```
+
+- The first command checks that your git supports the validator's read
+  options. Without it the git-backed tests skip instead of running.
+- The second command is the test suite. To run one module, name only that
+  module, for example `python -m unittest scripts.test_aat`.
+- The third and fourth commands run the structural validator on this
+  repository, in text and in JSON.
+- The last command is the lint check.
+
+What each test module covers:
+
+| Module | Covers |
+|---|---|
+| `scripts.test_validate_toolkit` | The structural validator, with fixture repositories |
+| `scripts.test_check_claude_code` | `scripts/check_claude_code.py`, the installed-version check |
+| `scripts.test_aat` | The command line `scripts/aat.py`, with a stub `claude` |
+| `scripts.test_schemas` | The JSON schemas and their examples under `schemas/` |
+| `scripts.test_installation_docs` | The Bash blocks in [installation.md](installation.md), with a stub `claude` and temporary directories, and the consistency of these onboarding pages |
+| `scripts.test_live_smoke` | The live smoke runner `scripts/live_smoke.py`, with a stub `claude` |
+
+Some passing validator tests print `FAILED: 1 structural error(s)` lines.
+They come from fixtures that are meant to fail; the summary line of the run
+is what counts.
+
+In a git checkout the validator audits tracked files and untracked files that
+are not ignored. A stray untracked file in your working copy can therefore
+fail it. See "Common problems" below.
+
+The command line runs the same validator and a prerequisite report:
+
+```
+python scripts/aat.py --version
+python scripts/aat.py validate --root .
+python scripts/aat.py doctor --root .
+```
+
+`doctor` runs `claude --version` once if `claude` is on PATH. See
+[cli.md](cli.md).
+
+CI and what it runs are described in [ci.md](ci.md). Passing CI shows that
+the files are structurally valid, nothing more.
+
+## Checks that need Claude Code
+
+These are maintainer checks. They are not part of the local suite and never
+run in CI.
+
+- `claude plugin validate . --strict`, from the repository root. Its result is
+  recorded in [verification/plugin-manifest.md](verification/plugin-manifest.md).
+- The live smoke runner. `python scripts/live_smoke.py` without options prints
+  the plan and the limits and starts no process. A live run needs `--toolkit`,
+  `--expect-revision`, `--evidence-dir` and `--live`, a signed-in Claude Code,
+  and makes model calls that cost money. It refuses to run when the `CI`
+  environment variable is set. The evidence it writes is private; see
+  [repository-boundaries.md](repository-boundaries.md). No live run is
+  recorded under `docs/verification/` yet.
+- The planning-only procedure in
+  [verification/smoke-test-architecture.md](verification/smoke-test-architecture.md).
+  It is prepared and has not been run.
+
+## Evidence levels
+
+Every document and report keeps three levels apart: structurally valid (the
+validator passes), exercised in Claude (a real Claude Code session discovered
+and invoked the asset) and verified in Android (a consumer project built with
+the asset ran). Never report a higher level from evidence of a lower one. The
+current state of each asset is in [status.md](status.md).
+
+## First task
+
+Run the local checks on a platform that has no record yet, and write down the
+result.
+
+Every recorded run of the current suite and validator is on Linux, with
+Python 3.11 and 3.13 (see [compatibility.md](compatibility.md)). The only
+Windows record, [verification/bootstrap.md](verification/bootstrap.md), is
+from before the Python 3.11 minimum and most of the current tests. macOS,
+current Windows and Python 3.12 have no record. The task needs only a clone,
+Python and git, and no Claude Code session:
+
+1. On macOS or Windows, or with Python 3.12, run every command under "Tests"
+   above in a fresh clone.
+2. Note the operating system, the Python and git versions, the commit
+   (`git rev-parse HEAD`), each command and its exit code.
+3. If a command fails, open an issue with that information. If all pass,
+   propose a change that adds the result to [compatibility.md](compatibility.md)
+   with the commit it ran on.
+
+After that, two open items need Claude Code: `claude plugin details` reports
+Agents (0) while discovery names the agent (see
+[verification/plugin-distribution.md](verification/plugin-distribution.md)),
+and the agent's skill preload inside a plugin (case P3 in
+[compatibility.md](compatibility.md)) has not been run.
+
+## Common problems
+
+- **The validator fails on files you did not add.** It audits untracked files
+  that are not ignored. Move or delete stray files, or run the validator on a
+  fresh clone.
+- **AAT-STRUCT-002, or the git check exits 1.** Your git is older than 2.45 or
+  cannot read the checkout. Update git. Git-backed tests skip without a
+  suitable git, so a green suite without the git check proves less.
+- **Ruff refuses to run.** `ruff.toml` requires exactly 0.17.6. Install that
+  version in a virtual environment.
+- **`aat doctor` exits 3.** A required prerequisite is MISSING, UNSUPPORTED or
+  UNKNOWN; read the line for each check. See [cli.md](cli.md).

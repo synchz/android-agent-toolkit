@@ -69,8 +69,7 @@ Fields this toolkit uses:
 
 ## Projects that informed the design
 
-These were reviewed as described in the project's planning notes dated 12
-November 2026. They were not cloned or re-audited while building this
+These were reviewed on 12 November 2026. They were not cloned or re-audited while building this
 repository, and no files, text or code were copied from them. The
 descriptions below are observations, not claims that this toolkit matches
 their capabilities or is endorsed by their authors.
