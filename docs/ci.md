@@ -1,9 +1,9 @@
 # Continuous integration
 
 `.github/workflows/ci.yml` runs the checks below, with one difference: its
-test step does not yet include `scripts.test_discovery_workspace` and
-`scripts.test_discovery_modules`, so CI runs the first six test modules of the
-suite command. Run all the commands locally
+test step does not yet include `scripts.test_discovery_workspace`,
+`scripts.test_discovery_modules` and `scripts.test_discovery_environment`, so
+CI runs the first six test modules of the suite command. Run all the commands locally
 before opening a pull request. Change this page and the workflow together.
 
 ## Commands
@@ -13,7 +13,7 @@ Run from the repository root, with Python 3.11 and with Python 3.13:
 ```
 ruff check --no-cache .
 python -c "from scripts.test_validate_toolkit import HAS_GIT; raise SystemExit(not HAS_GIT)"
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules scripts.test_discovery_environment
 python scripts/validate_toolkit.py
 python scripts/validate_toolkit.py --format json
 ```

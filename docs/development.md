@@ -41,7 +41,7 @@ Run from the repository root. Each command must exit 0.
 
 ```
 python -c "from scripts.test_validate_toolkit import HAS_GIT; raise SystemExit(not HAS_GIT)"
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules scripts.test_discovery_environment
 python scripts/validate_toolkit.py
 python scripts/validate_toolkit.py --format json
 ruff check --no-cache .
@@ -67,6 +67,7 @@ What each test module covers:
 | `scripts.test_live_smoke` | The live smoke runner `scripts/live_smoke.py`, with a stub `claude` |
 | `scripts.test_discovery_workspace` | The static discovery core `scripts/discovery_core.py` and Gradle root detection `scripts/discovery_workspace.py`, with the fixture trees under `scripts/fixtures/discovery/` copied to temporary directories, and a source audit of every `scripts/discovery_*.py` |
 | `scripts.test_discovery_modules` | Module discovery from the settings file, `scripts/discovery_modules.py`, and the text helpers of `scripts/discovery_core.py`, on the same fixture copies and on settings files written to temporary directories |
+| `scripts.test_discovery_environment` | Environment reporting and the support summary, `scripts/discovery_environment.py`: Gradle, Android Gradle Plugin and Kotlin versions with their support levels, on the same fixture copies with plugin declarations built in the test, and on wrapper files written to temporary directories |
 
 Some passing validator tests print `FAILED: 1 structural error(s)` lines.
 They come from fixtures that are meant to fail; the summary line of the run
