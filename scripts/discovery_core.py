@@ -301,3 +301,117 @@ def finding(code, severity, path, line, message):
 
 def sorted_findings(findings):
     return sorted(findings, key=lambda f: (f["path"], f["line"], f["code"], f["message"]))
+
+
+# Text helpers for Gradle scripts. Build scripts are only ever read as text:
+# comments are blanked, string literals are recognised, and blocks are found
+# by brace matching. Kotlin nested block comments are not supported. An
+# unterminated single-line string ends at the end of its line; an unterminated
+# triple-quoted string or block comment runs to the end of the text.
+_TOKEN = re.compile(
+    r'"""[\s\S]*?(?:"""|\Z)'
+    r"|'''[\s\S]*?(?:'''|\Z)"
+    r'|"(?:\\.|[^"\\\n])*(?:"|(?=\n)|\Z)'
+    r"|'(?:\\.|[^'\\\n])*(?:'|(?=\n)|\Z)"
+    r"|//[^\n]*"
+    r"|/\*[\s\S]*?(?:\*/|\Z)")
+_SINGLE_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\'')
+_TRIPLE_LITERAL = re.compile(r'"""([\s\S]*?)"""|\'\'\'([\s\S]*?)\'\'\'')
+_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t", "r": "\r", "b": "\b"}
+_ESCAPE = re.compile(r"\\(.)", re.S)
+
+
+def _tokens(text):
+    """(start, end, is_comment) of every string literal and comment, in order."""
+    for match in _TOKEN.finditer(text):
+        yield match.start(), match.end(), match.group().startswith("/")
+
+
+def string_spans(text):
+    """(start, end) offsets of every string literal outside comments."""
+    return [(start, end) for start, end, comment in _tokens(text) if not comment]
+
+
+def strip_comments(text):
+    """text with every comment outside a string literal replaced by spaces.
+
+    The result has the same length and the same line breaks, so offsets and
+    line numbers stay valid.
+    """
+    parts, last = [], 0
+    for start, end, comment in _tokens(text):
+        if comment:
+            parts.append(text[last:start])
+            parts.append(re.sub(r"[^\n]", " ", text[start:end]))
+            last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def string_literal(token):
+    """The content of one quoted literal with no "$" inside, else None.
+
+    Single-line forms ("..." and '...') take backslash escapes; an unknown
+    escape gives None. Triple-quoted forms are raw.
+    """
+    token = token.strip()
+    triple = _TRIPLE_LITERAL.fullmatch(token)
+    if triple:
+        content = triple.group(1) if triple.group(1) is not None else triple.group(2)
+    else:
+        single = _SINGLE_LITERAL.fullmatch(token)
+        if not single:
+            return None
+        raw = single.group(1) if single.group(1) is not None else single.group(2)
+        if any(m.group(1) not in _ESCAPES for m in _ESCAPE.finditer(raw)):
+            return None
+        content = _ESCAPE.sub(lambda m: _ESCAPES[m.group(1)], raw)
+    if "$" in content:
+        return None
+    return content
+
+
+def mask_strings(text):
+    """text with every string literal, quotes and line breaks included,
+    replaced by spaces.
+
+    The result has the same length, so a search on it finds code only, at
+    the offsets of the original text; take line numbers from the original.
+    """
+    parts, last = [], 0
+    for start, end in string_spans(text):
+        parts.append(text[last:start])
+        parts.append(" " * (end - start))
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def find_blocks(text, name):
+    """(open, close) offsets of the braces of every `name {` block.
+
+    The name must be a whole word directly followed by optional white space
+    and "{"; `name(...) {` is not matched. Braces are counted outside string
+    literals. An unclosed block gives close == len(text).
+    """
+    masked = mask_strings(text)
+    blocks = []
+    for match in re.finditer(r"(?<![\w$])%s\s*\{" % re.escape(name), masked):
+        opening = match.end() - 1
+        depth, close = 0, len(text)
+        for index in range(opening, len(masked)):
+            char = masked[index]
+            if char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    close = index
+                    break
+        blocks.append((opening, close))
+    return blocks
+
+
+def line_of(text, offset):
+    """1-based line of offset in text."""
+    return text.count("\n", 0, offset) + 1
