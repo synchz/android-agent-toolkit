@@ -95,9 +95,9 @@ which needs a signed-in Claude Code session.
 
 ## Git
 
-- Work on a feature or fix branch from `beta`. For an urgent production fix,
-  use a `hotfix/*` branch from `main` instead, so unreleased `beta` changes do
-  not reach it. `main` is the default stable branch. See
+- Work on a feature or fix branch from `beta`. Changes flow from `beta` to
+  `develop` by pull request, and from `develop` to `main` only after a
+  real-device test. `main` is the default stable branch. See
   [CONTRIBUTING.md](../CONTRIBUTING.md). Do not reset, force-checkout or rewrite
   history.
 - Do not push, create remotes, merge, tag releases or publish anything unless
@@ -132,7 +132,7 @@ which needs a signed-in Claude Code session.
   roadmap features use the `feat/epic-...` form above.
 - One feature per branch and one pull request per branch, except a batch the
   task names. Several features in parallel use one git worktree each.
-- Never commit to or push `beta` or `main`.
+- Never commit to or push `beta`, `develop` or `main`.
 
 ### Implement
 

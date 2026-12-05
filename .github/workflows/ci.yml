@@ -4,9 +4,9 @@ name: ci
 
 on:
   pull_request:
-    branches: [beta, main]
+    branches: [beta, develop, main]
   push:
-    branches: [beta, main]
+    branches: [beta, develop, main]
 
 permissions:
   contents: read
