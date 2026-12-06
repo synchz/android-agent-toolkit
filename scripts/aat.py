@@ -5,6 +5,7 @@ Usage:
     python scripts/aat.py --version
     python scripts/aat.py validate --root PATH [--format text|json]
     python scripts/aat.py doctor --root PATH [--format text|json]
+    python scripts/aat.py inspect --root PATH [--format text|json]
 
 Nothing is written, installed or fetched. Commands, statuses and exit codes
 are described in docs/cli.md.
@@ -150,14 +151,16 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="usage of each command:\n"
                "  aat validate --root PATH [--format text|json]\n"
-               "  aat doctor --root PATH [--format text|json]\n")
+               "  aat doctor --root PATH [--format text|json]\n"
+               "  aat inspect --root PATH [--format text|json]\n")
     parser.add_argument("--version", action=_VersionAction,
                         help="print the toolkit version and exit")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND",
                                      required=True)
     for name, handler, summary in (
             ("validate", run_validate, "run the structural validator on a toolkit root"),
-            ("doctor", run_doctor, "report prerequisites without changing anything")):
+            ("doctor", run_doctor, "report prerequisites without changing anything"),
+            ("inspect", run_inspect, "print a static profile of an Android project")):
         command = commands.add_parser(name, help=summary, description=summary)
         command.add_argument("--root", required=True, metavar="PATH",
                              help="workspace root directory")
@@ -264,6 +267,13 @@ def run_doctor(args):
         print("summary: %d required prerequisite(s) not met, %d unverified"
               % (len(failed), unverified))
     return 3 if failed else 0
+
+
+def run_inspect(args):
+    inspector = _sibling("inspect_project")
+    # Exit 0 whenever a profile is printed, whatever its support status.
+    print(inspector.render(inspector.inspect(args.root), args.format))
+    return 0
 
 
 # Entry point
