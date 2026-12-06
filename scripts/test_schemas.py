@@ -15,6 +15,8 @@ import copy
 import io
 import json
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -971,6 +973,27 @@ class ConformanceCase(CliBase):
         document = self.conform("doctor", code, out)
         self.assertEqual((code, document["checks"][0]["status"]), (3, "UNSUPPORTED"))
 
+    def test_inspect_output_conforms_on_every_fixture(self):
+        # Imported here: test_discovery_workspace imports this module.
+        from test_discovery_workspace import FIXTURE_NAMES, materialize
+        for name in FIXTURE_NAMES:
+            root = materialize(name)
+            self.addCleanup(shutil.rmtree, str(root), True)
+            with self.subTest(fixture=name):
+                through = self.aat("inspect", "--root", root, "--format", "json")
+                direct = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "inspect_project.py"), "--root",
+                     str(root), "--format", "json"],
+                    capture_output=True, env=self.env())
+                self.assertEqual((through.returncode, through.stderr), (0, b""))
+                self.assertEqual((direct.returncode, direct.stdout, direct.stderr),
+                                 (0, through.stdout, b""))
+                document = strict_json(through.stdout)
+                self.assertEqual(evaluate(schema_for("profile"), document), set())
+                self.assertEqual(profile_problems(document), set())
+                self.assertEqual(document["tool"], "aat inspect")
+                self.assertIs(document["discovery"]["buildScriptsExecuted"], False)
+
     def test_no_document_is_not_a_pass(self):
         missing = self.tmp / "none"
         for done in (self.aat("validate", "--root", missing, "--format", "json"),
@@ -988,8 +1011,9 @@ class DocumentationCase(unittest.TestCase):
             "python scripts/aat.py validate --root PATH --format json")),
         "doctor": ("## Doctor report", (
             "python scripts/aat.py doctor --root PATH --format json",)),
-        # No command produces a project profile yet.
-        "profile": ("## Project profile", ()),
+        "profile": ("## Project profile", (
+            "python scripts/inspect_project.py --root PATH --format json",
+            "python scripts/aat.py inspect --root PATH --format json")),
     }
 
     def section(self, kind):

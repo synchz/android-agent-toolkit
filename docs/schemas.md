@@ -2,8 +2,8 @@
 
 The toolkit defines three JSON documents. Each has a versioned schema in JSON
 Schema Draft 2020-12, so a CI job or another consumer can rely on its shape.
-The validation report and the doctor report are printed by commands. The
-project profile is defined, but no command prints it yet.
+Each is printed by a command: the validation report by `validate`, the doctor
+report by `doctor` and the project profile by `inspect`.
 No command loads the schemas: they describe the output, and
 `scripts/test_schemas.py` checks that the real output conforms. Exit codes,
 text output and stderr have no schema; see [cli.md](cli.md).
@@ -63,8 +63,11 @@ Each check has:
 
 Schema: `schemas/project-profile.v1.schema.json`. The profile records what
 static discovery of an Android project found: files read, never a build
-script or Gradle run. No command produces it yet; the schema and the examples
-fix its shape first.
+script or Gradle run. Produced, with the same bytes, by
+`python scripts/inspect_project.py --root PATH --format json` and
+`python scripts/aat.py inspect --root PATH --format json`. The output has
+sorted keys and ASCII only, holds no absolute path, time stamp or host
+information, and is identical for two runs on the same tree.
 
 | Field | Type | Value |
 |---|---|---|

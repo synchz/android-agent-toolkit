@@ -8,13 +8,14 @@ library. There is nothing to install. In this page `aat` means
 | Command | Result |
 |---|---|
 | `aat --version` | Prints `aat <version>`, read from the plugin manifest next to the script (never from `--root`). `aat unknown` if it has no usable version |
-| `aat --help`, `aat validate --help`, `aat doctor --help` | Lists the options |
+| `aat --help`, `aat validate --help`, `aat doctor --help`, `aat inspect --help` | Lists the options |
 | `aat validate --root PATH [--format text\|json]` | Runs the structural validator on `PATH` |
 | `aat doctor --root PATH [--format text\|json]` | Reports prerequisites |
+| `aat inspect --root PATH [--format text\|json]` | Inspects an Android project statically and prints one project profile |
 
 | Option | Meaning |
 |---|---|
-| `--root PATH` | Required by both commands; there is no default. A link to a readable directory is resolved. A path that starts with a dash is written `--root=PATH` |
+| `--root PATH` | Required by every command; there is no default. A link to a readable directory is resolved. A path that starts with a dash is written `--root=PATH` |
 | `--format` | `text` (default) or `json`. JSON is one document on stdout, with no other output there |
 | `--version` | Print the version and exit |
 | `--help`, `-h` | Print help and exit |
@@ -60,11 +61,42 @@ executable is first on PATH is the one that runs. `validate` never runs it.
 UNSUPPORTED is not used for `claude`. A required check that is MISSING,
 UNSUPPORTED or UNKNOWN gives exit 3. UNVERIFIED does not change the exit code.
 
+## inspect
+
+`aat inspect --root PATH` reads an Android project and prints one project
+profile. `python scripts/inspect_project.py --root PATH [--format text|json]`
+prints the same bytes. `PATH` is the project directory, not a toolkit root; a
+link to a directory is resolved.
+
+Discovery is static. It reads files as text. It never runs Gradle, `gradlew`,
+a JVM or a project script, starts no process, reads no environment variable,
+opens no network connection and writes no file. Build scripts are not
+evaluated; only literal constructs are read, and anything else is reported as
+unknown or as a finding. A project whose build logic lives in plugins is
+reported as `partial` rather than guessed.
+
+- `--format json` (the default is `text`) prints one document: sorted keys,
+  two-space indent, ASCII only, one final line break and nothing else on
+  stdout. Its shape is the project profile of [schemas.md](schemas.md).
+- `--format text` prints a short summary: the support status and reasons, the
+  Gradle root, the module count, one line per module with its type and DSL, the
+  environment versions with their support levels and one line per finding. The
+  wording is not a contract.
+- The output holds no absolute path, time stamp or host information. Two runs
+  on the same tree print the same bytes, whatever the directory they are in.
+- Exit 0 whenever a profile is printed, whatever its support status: an
+  unsupported project is a result, not an error. Exit 2 for usage errors and
+  for a root that is missing, not a directory or unreadable, with the same
+  messages as `validate`. Exit 3 for an internal error, as
+  `aat: internal error (<class>)`. Messages never repeat the root path.
+- A directory that is not a Gradle project still gives a profile, with
+  unknown values and a support status other than `supported`.
+
 ## Exit codes
 
 | Code | Meaning | Produced by |
 |---|---|---|
-| 0 | Success | `--version`, `--help`, `validate`, `doctor` |
+| 0 | Success | `--version`, `--help`, `validate`, `doctor`, `inspect` (a profile was printed) |
 | 1 | Validation findings indicate failure | `validate` |
 | 2 | Invalid usage or configuration, including a bad root | Every command |
 | 3 | Missing prerequisite, or an execution or environment error | `doctor`; any command after an unexpected error, as `aat: internal error (<class>)` |
@@ -84,4 +116,7 @@ python scripts/aat.py --version
 python scripts/aat.py validate --root .
 python scripts/aat.py validate --root . --format json
 python scripts/aat.py doctor --root .
+python scripts/aat.py inspect --root PATH
+python scripts/aat.py inspect --root PATH --format json
+python scripts/inspect_project.py --root PATH --format json
 ```

@@ -41,7 +41,7 @@ Run from the repository root. Each command must exit 0.
 
 ```
 python -c "from scripts.test_validate_toolkit import HAS_GIT; raise SystemExit(not HAS_GIT)"
-python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules scripts.test_discovery_environment scripts.test_discovery_build scripts.test_discovery_sources scripts.test_discovery_test_sources scripts.test_discovery_indicators
+python -m unittest scripts.test_validate_toolkit scripts.test_check_claude_code scripts.test_aat scripts.test_schemas scripts.test_installation_docs scripts.test_live_smoke scripts.test_discovery_workspace scripts.test_discovery_modules scripts.test_discovery_environment scripts.test_discovery_build scripts.test_discovery_sources scripts.test_discovery_test_sources scripts.test_discovery_indicators scripts.test_inspect_project
 python scripts/validate_toolkit.py
 python scripts/validate_toolkit.py --format json
 ruff check --no-cache .
@@ -72,6 +72,7 @@ What each test module covers:
 | `scripts.test_discovery_sources` | Language and UI indicators, `scripts/discovery_sources.py`: Kotlin and Java file counts, XML layouts and Jetpack Compose per module, on the same fixture copies and on source trees written to temporary directories |
 | `scripts.test_discovery_test_sources` | Test source-set inventory, `scripts/discovery_test_sources.py`: unit, instrumented and test fixture source set directories with their Kotlin and Java file counts, and custom `sourceSets` configuration, on the same fixture copies and on source trees written to temporary directories |
 | `scripts.test_discovery_indicators` | Dependency injection, persistence and networking indicators, `scripts/discovery_indicators.py`: known libraries declared by plugins, dependency coordinates and version catalog aliases, or imported in sources, per module with evidence, on the same fixture copies and on build scripts and source trees written to temporary directories |
+| `scripts.test_inspect_project` | The static discovery command, `scripts/inspect_project.py` and `aat inspect`: the golden profiles under `scripts/fixtures/discovery-expected/` compared with the output on every fixture copy, both entry points, provenance of every evidence entry, no absolute path, no process started and the tree unchanged, usage errors, bad roots, a linked root and the text format |
 
 Some passing validator tests print `FAILED: 1 structural error(s)` lines.
 They come from fixtures that are meant to fail; the summary line of the run
@@ -87,9 +88,11 @@ The command line runs the same validator and a prerequisite report:
 python scripts/aat.py --version
 python scripts/aat.py validate --root .
 python scripts/aat.py doctor --root .
+python scripts/aat.py inspect --root PATH
 ```
 
-`doctor` runs `claude --version` once if `claude` is on PATH. See
+`inspect` reads an Android project at `PATH` and prints its static profile;
+nothing is run or written. `doctor` runs `claude --version` once if `claude` is on PATH. See
 [cli.md](cli.md).
 
 CI and what it runs are described in [ci.md](ci.md). Passing CI shows that
