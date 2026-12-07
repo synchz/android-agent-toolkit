@@ -378,6 +378,20 @@ class ContextCase(TempRootCase):
         self.assertEqual(ctx.read_text("fits.gradle", 10), ("a" * 10, ""))
         self.assertEqual(self.codes(ctx), [("file-too-large", "warning", "big.gradle", 0)])
 
+    def test_cached_text_is_not_returned_for_a_smaller_limit(self):
+        self.write("build.gradle.kts", b"x" * 50)
+        ctx = core.Context(self.root)
+        self.assertEqual(ctx.read_text("build.gradle.kts", 100), ("x" * 50, ""))
+        self.assertEqual(ctx.read_text("build.gradle.kts", 10), (None, "file-too-large"))
+        self.assertEqual(ctx.read_text("build.gradle.kts", 100), ("x" * 50, ""))
+
+    def test_rejection_under_a_small_limit_does_not_block_a_larger_read(self):
+        self.write("build.gradle.kts", b"x" * 50)
+        ctx = core.Context(self.root)
+        self.assertEqual(ctx.read_text("build.gradle.kts", 10), (None, "file-too-large"))
+        self.assertEqual(ctx.read_text("build.gradle.kts", 100), ("x" * 50, ""))
+        self.assertEqual(ctx.read_text("build.gradle.kts", 10), (None, "file-too-large"))
+
     def test_size_limits(self):
         self.assertEqual((core.MAX_SCRIPT_BYTES, core.MAX_SOURCE_BYTES), (1048576, 262144))
         self.write("big.kt", b"a" * (core.MAX_SOURCE_BYTES + 1))
