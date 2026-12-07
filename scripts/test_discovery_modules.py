@@ -301,6 +301,144 @@ class ModuleFixtureCase(unittest.TestCase):
         self.assertIn("discovery_modules.py", [p.name for p in discovery_sources()])
 
 
+class ModuleDirectoryResolutionCase(TempRootCase):
+    """Module directories are resolved from the Gradle root, level by level."""
+
+    def directories(self, settings, name=KTS, base=""):
+        self.write(base + name, settings.encode("utf-8"))
+        found_settings, modules, findings, _ = discover(self.root)
+        return {m["path"]: m for m in modules}, found_settings, codes(findings)
+
+    def test_explicit_directory_in_a_nested_gradle_root_is_below_that_root(self):
+        self.write("custom/build.gradle.kts", b'plugins { id("java") }\n')
+        self.write("nested/custom/build.gradle.kts",
+                   b'plugins { id("com.android.library") }\n')
+        modules, _, _ = self.directories(
+            'include(":app")\nproject(":app").projectDir = file("custom")\n',
+            base="nested/")
+        self.assertEqual(modules[":app"]["directory"], "nested/custom")
+        self.assertEqual(modules[":app"]["buildFile"]["value"],
+                         "nested/custom/build.gradle.kts")
+
+    def test_child_of_an_overridden_parent_is_below_the_parent_directory(self):
+        self.write("custom/child/build.gradle.kts")
+        self.write("parent/child/build.gradle.kts")
+        modules, _, _ = self.directories(
+            'include(":parent:child")\nproject(":parent").projectDir = file("custom")\n')
+        self.assertEqual(modules[":parent"]["directory"], "custom")
+        self.assertEqual(modules[":parent:child"]["directory"], "custom/child")
+        self.assertEqual(modules[":parent:child"]["buildFile"]["value"],
+                         "custom/child/build.gradle.kts")
+
+    def test_explicit_child_directory_wins_over_the_parent_override(self):
+        self.write("elsewhere/build.gradle.kts")
+        modules, _, _ = self.directories(
+            'include(":parent:child")\nproject(":parent").projectDir = file("custom")\n'
+            'project(":parent:child").projectDir = file("elsewhere")\n')
+        self.assertEqual(modules[":parent"]["directory"], "custom")
+        self.assertEqual(modules[":parent:child"]["directory"], "elsewhere")
+
+    def test_overridden_parent_below_a_nested_root_gives_a_nested_child_directory(self):
+        modules, _, _ = self.directories(
+            'include(":a:b:c")\nproject(":a:b").projectDir = file("x/y")\n', base="n/")
+        self.assertEqual(modules[":a"]["directory"], "n/a")
+        self.assertEqual(modules[":a:b"]["directory"], "n/x/y")
+        self.assertEqual(modules[":a:b:c"]["directory"], "n/x/y/c")
+
+    def test_unsupported_parent_mapping_makes_the_child_directory_unknown(self):
+        self.write("parent/child/build.gradle.kts")
+        for mapping in ('project(":parent").projectDir = File(rootDir, "custom")',
+                        'project(":parent").projectDir = file("/abs")',
+                        'project(":parent").projectDir = file("../outside")'):
+            with self.subTest(mapping=mapping):
+                modules, _, found = self.directories(
+                    'include(":parent:child")\n%s\n' % mapping)
+                self.assertEqual(modules[":parent"]["directory"], "")
+                self.assertEqual(modules[":parent:child"]["directory"], "")
+                self.assertEqual(modules[":parent:child"]["buildFile"],
+                                 core.observation("unknown", reason="not-literal"))
+                self.assertIn(("custom-project-directory", "unsupported", KTS, 2), found)
+
+    def test_unrelated_modules_keep_their_default_directories(self):
+        self.write("other/build.gradle.kts")
+        modules, _, _ = self.directories(
+            'include(":parent:child", ":other")\n'
+            'project(":parent").projectDir = file("custom")\n')
+        self.assertEqual(modules[":other"]["directory"], "other")
+
+
+class ConditionalInclusionCase(TempRootCase):
+    """An include that may not run is not a detected module."""
+
+    def settings(self, text):
+        self.write(KTS, text.encode("utf-8"))
+        found_settings, modules, findings, _ = discover(self.root)
+        return found_settings, [m["path"] for m in modules], [
+            f for f in codes(findings)
+            if f[0] not in ("module-directory-missing", "build-file-missing")]
+
+    def test_include_inside_an_if_block_is_not_reported_as_a_module(self):
+        found, paths, findings = self.settings(
+            'include(":app")\nif (false) {\n    include(":ghost")\n}\n')
+        self.assertEqual(paths, [":", ":app"])
+        self.assertEqual(found["moduleInventory"], unk("conditional-include"))
+        self.assertEqual(findings, [("conditional-module-inclusion", "unsupported", KTS, 3)])
+
+    def test_include_after_a_condition_without_braces_is_not_reported(self):
+        for text in ('if (flag) include(":ghost")\n',
+                     'if (flag)\n    include(":ghost")\n',
+                     'if (a) include(":a") else include(":ghost")\n',
+                     'while (flag) include(":ghost")\n',
+                     'for (x in list) include(":ghost")\n',
+                     'flag && include(":ghost")\n'):
+            with self.subTest(text=text):
+                found, paths, findings = self.settings(text)
+                self.assertNotIn(":ghost", paths)
+                self.assertEqual(found["moduleInventory"], unk("conditional-include"))
+                self.assertIn("conditional-module-inclusion", [f[0] for f in findings])
+
+    def test_include_in_a_function_or_callback_block_is_not_reported(self):
+        for text in ('fun add() {\n    include(":ghost")\n}\nadd()\n',
+                     'gradle.settingsEvaluated {\n    include(":ghost")\n}\n',
+                     'try {\n    include(":ghost")\n} catch (e: Exception) {}\n'):
+            with self.subTest(text=text):
+                found, paths, _ = self.settings(text)
+                self.assertNotIn(":ghost", paths)
+                self.assertEqual(found["moduleInventory"]["status"], "unknown")
+
+    def test_include_inside_a_nested_block_comment_is_not_reported(self):
+        found, paths, findings = self.settings(
+            'include(":app")\n/*\n    /* Nested comment */\n    include(":ghost")\n*/\n')
+        self.assertEqual(paths, [":", ":app"])
+        self.assertEqual(found["moduleInventory"]["status"], "detected")
+        self.assertEqual(findings, [])
+
+    def test_text_after_a_nested_comment_is_still_read(self):
+        _, paths, _ = self.settings('/* a /* b */ c */ include(":app")\n')
+        self.assertEqual(paths, [":", ":app"])
+
+    def test_top_level_statements_after_a_closed_block_are_still_read(self):
+        found, paths, findings = self.settings(
+            'pluginManagement {\n    repositories { google() }\n}\n'
+            'include(":a")\nif (x) {\n}\ninclude(":b")\n')
+        self.assertEqual(paths, [":", ":a", ":b"])
+        self.assertEqual(found["moduleInventory"]["status"], "detected")
+        self.assertEqual(findings, [])
+
+    def test_conditional_project_directory_is_not_used(self):
+        self.write("custom/build.gradle.kts")
+        self.write("app/build.gradle.kts")
+        found, paths, findings = self.settings(
+            'include(":app")\nif (flag) {\n    project(":app").projectDir = file("custom")\n}\n')
+        self.assertEqual(paths, [":", ":app"])
+        self.assertIn(("conditional-project-directory", "unsupported", KTS, 3), findings)
+        self.write("x", b"")
+        _, modules, _, _ = discover(self.root)
+        by_path = {m["path"]: m for m in modules}
+        self.assertEqual(by_path[":app"]["directory"], "")
+        self.assertEqual(by_path[":app"]["buildFile"]["status"], "unknown")
+
+
 class SettingsRuntimeCase(TempRootCase):
     """Settings files written at run time."""
 

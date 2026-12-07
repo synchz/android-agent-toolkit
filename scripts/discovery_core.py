@@ -520,26 +520,71 @@ def sorted_findings(findings):
 
 # Text helpers for Gradle scripts. Build scripts are only ever read as text:
 # comments are blanked, string literals are recognised, and blocks are found
-# by brace matching. Kotlin nested block comments are not supported. An
-# unterminated single-line string ends at the end of its line; an unterminated
+# by brace matching. Block comments nest, as in Kotlin. An unterminated
+# single-line string ends at the end of its line; an unterminated
 # triple-quoted string or block comment runs to the end of the text.
-_TOKEN = re.compile(
-    r'"""[\s\S]*?(?:"""|\Z)'
-    r"|'''[\s\S]*?(?:'''|\Z)"
-    r'|"(?:\\.|[^"\\\n])*(?:"|(?=\n)|\Z)'
-    r"|'(?:\\.|[^'\\\n])*(?:'|(?=\n)|\Z)"
-    r"|//[^\n]*"
-    r"|/\*[\s\S]*?(?:\*/|\Z)")
+_START = re.compile(r'"""|\'\'\'|"|\'|//|/\*')
 _SINGLE_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\'')
 _TRIPLE_LITERAL = re.compile(r'"""([\s\S]*?)"""|\'\'\'([\s\S]*?)\'\'\'')
 _ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t", "r": "\r", "b": "\b"}
 _ESCAPE = re.compile(r"\\(.)", re.S)
 
 
+def _single_line_end(text, start):
+    """End offset of the single-line string that starts at start."""
+    quote, index, size = text[start], start + 1, len(text)
+    while index < size:
+        char = text[index]
+        if char == quote:
+            return index + 1
+        if char == "\n":
+            return index
+        if char == "\\":
+            if index + 1 < size and text[index + 1] != "\n":
+                index += 2
+                continue
+            return index
+        index += 1
+    return size
+
+
+def _block_comment_end(text, start):
+    """End offset of the block comment at start, nested comments included."""
+    depth, index, size = 1, start + 2, len(text)
+    while index < size:
+        if text.startswith("/*", index):
+            depth += 1
+            index += 2
+        elif text.startswith("*/", index):
+            depth -= 1
+            index += 2
+            if depth == 0:
+                return index
+        else:
+            index += 1
+    return size
+
+
 def _tokens(text):
     """(start, end, is_comment) of every string literal and comment, in order."""
-    for match in _TOKEN.finditer(text):
-        yield match.start(), match.end(), match.group().startswith("/")
+    index = 0
+    while True:
+        match = _START.search(text, index)
+        if match is None:
+            return
+        start, opener = match.start(), match.group()
+        if opener in ('"""', "'''"):
+            close = text.find(opener, start + 3)
+            end = len(text) if close < 0 else close + 3
+        elif opener in ('"', "'"):
+            end = _single_line_end(text, start)
+        elif opener == "//":
+            close = text.find("\n", start)
+            end = len(text) if close < 0 else close
+        else:
+            end = _block_comment_end(text, start)
+        yield start, end, opener in ("//", "/*")
+        index = max(end, start + 1)
 
 
 def string_spans(text):
