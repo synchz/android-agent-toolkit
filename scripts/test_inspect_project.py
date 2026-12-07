@@ -11,10 +11,12 @@ byte for byte with the real output and are never rewritten by a test. No
 build script runs and no process is started. Standard library only.
 """
 
+import ast
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -30,6 +32,9 @@ EXPECTED = SCRIPTS / "fixtures" / "discovery-expected"
 sys.path.insert(0, str(SCRIPTS))
 
 import aat  # noqa: E402
+import discovery_core  # noqa: E402
+import discovery_environment  # noqa: E402
+import discovery_sources  # noqa: E402
 import inspect_project  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
     FIXTURE_NAMES, WRAPPER, materialize, static_only_violations)
@@ -645,6 +650,167 @@ class SchemaCase(FixtureTestCase):
                 self.assertEqual(evaluate(schema_for("profile"), document), set())
                 self.assertEqual(profile_problems(document), set())
                 self.assertEqual(document["tool"], "aat inspect")
+
+
+INSPECT_SKILL_DIR = ROOT / ".claude" / "skills" / "android-inspect-project"
+CODE_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+REASON_ARGUMENT = {"observation": 2, "count_observation": 2, "_entry": 3, "_result": 1,
+                   "_empty_catalog": 1, "_all_fields": 1, "_all_unknown": 0}
+FINDING_SEVERITY = {"unsupported": "unsupported", "note_unreadable": "warning"}
+
+
+def _text(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+            and CODE_SHAPE.fullmatch(node.value):
+        return node.value
+    return None
+
+
+def discovery_codes():
+    """(reasons, findings, support reasons) read from the discovery modules.
+
+    findings maps a finding code to its set of severities. The codes are the
+    string literals at the call sites that create a reason, a finding or a
+    support reason; the shared tables are read from the modules.
+    """
+    reasons, findings, support = set(), {}, set()
+    for path in sorted(SCRIPTS.glob("discovery_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "reason" \
+                            and _text(value):
+                        reasons.add(_text(value))
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else \
+                getattr(node.func, "id", None)
+            for keyword in node.keywords:
+                if keyword.arg == "reason" and _text(keyword.value):
+                    reasons.add(_text(keyword.value))
+            at = REASON_ARGUMENT.get(name)
+            if at is not None and len(node.args) > at and _text(node.args[at]):
+                reasons.add(_text(node.args[at]))
+            if name == "add_finding" and len(node.args) > 1:
+                code, severity = _text(node.args[0]), _text(node.args[1])
+                if code and severity:
+                    findings.setdefault(code, set()).add(severity)
+            elif name in FINDING_SEVERITY:
+                position = 1 if name == "note_unreadable" else 0
+                if len(node.args) > position and _text(node.args[position]):
+                    findings.setdefault(_text(node.args[position]), set()).add(
+                        FINDING_SEVERITY[name])
+            elif name == "add" and path.name == "discovery_environment.py" \
+                    and node.args and _text(node.args[0]):
+                support.add(_text(node.args[0]))
+    for reason, (code, severity, _) in discovery_core.READ_FINDINGS.items():
+        reasons.add(reason)
+        findings.setdefault(code, set()).add(severity)
+    reasons.update(item[2] for item in discovery_sources.COUNTS)
+    support.update(discovery_environment.WORKSPACE_CODES)
+    support.update(discovery_environment.ENVIRONMENT_REASONS.values())
+    support.update(code for code, severities in findings.items() if "unsupported" in severities)
+    return reasons, findings, support
+
+
+def reference_tables(text):
+    """{heading: {code: row cells}} for the tables of the reference file whose
+    first cell is a single backticked code."""
+    tables, heading = {}, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            continue
+        match = re.match(r"\| `([a-z0-9-]+)` \|(.*)\|\s*$", line)
+        if heading and match:
+            cells = [c.strip() for c in match.group(2).split("|")]
+            tables.setdefault(heading, {})[match.group(1)] = cells
+    return tables
+
+
+class InspectReferenceCase(unittest.TestCase):
+    """The skill's reference file lists every code the discovery code can
+    produce, and nothing else, so it cannot drift from the inspector."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (INSPECT_SKILL_DIR / "references" / "profile-fields.md").read_text(
+            encoding="utf-8")
+        cls.tables = reference_tables(cls.text)
+        cls.flat = " ".join(cls.text.split())
+        cls.reasons, cls.findings, cls.support = discovery_codes()
+
+    def test_the_extraction_finds_the_known_codes(self):
+        self.assertTrue({"conditional-include", "no-test-source-set", "parse-error",
+                         "not-utf8", "no-layout-resource"} <= self.reasons)
+        self.assertTrue({"conflicting-plugin-versions", "unreadable-path",
+                         "conditional-module-inclusion", "limit-reached",
+                         "symbolic-link-skipped"} <= set(self.findings))
+        self.assertTrue({"convention-plugin", "module-type-unknown", "discovery-incomplete",
+                         "discovery-limit-reached", "module-inventory-unknown",
+                         "environment-unknown", "kotlin-multiplatform"} <= self.support)
+
+    def test_every_reason_code_is_listed_and_no_other(self):
+        self.assertEqual(set(self.tables["Reason codes"]), self.reasons)
+
+    def test_every_finding_code_is_listed_with_its_severity_and_no_other(self):
+        listed = self.tables["Finding codes"]
+        self.assertEqual(set(listed), set(self.findings))
+        for code, severities in self.findings.items():
+            with self.subTest(code=code):
+                self.assertEqual({listed[code][0]}, severities)
+
+    def test_every_support_reason_is_listed_and_no_other(self):
+        listed = set(self.tables["Support reasons"])
+        by_finding = {code for code, severities in self.findings.items()
+                      if "unsupported" in severities} - set(
+                          discovery_environment.WORKSPACE_CODES)
+        self.assertEqual(listed - self.support, set())
+        self.assertEqual(self.support - listed - by_finding, set())
+        self.assertIn("Every finding with severity `unsupported`", self.flat)
+
+    def test_a_reason_status_matches_the_table(self):
+        for code, cells in self.tables["Reason codes"].items():
+            with self.subTest(code=code):
+                self.assertIn(cells[0], ("unknown", "not-detected"))
+
+    def test_unrecognised_codes_are_reported_as_they_are(self):
+        self.assertTrue("reported as it is" in self.flat)
+        self.assertTrue("never dropped, renamed or reworded" in self.flat)
+
+    def test_the_support_thresholds_match_the_table(self):
+        names = {"gradle": "| Gradle |", "androidGradlePlugin": "| Android Gradle Plugin |",
+                 "kotlin": "| Kotlin |"}
+        for entry, ((low_major, low_minor), (high_major, high_minor)) in \
+                discovery_environment.SUPPORT_TABLE.items():
+            with self.subTest(entry=entry):
+                row = next(line for line in self.text.splitlines()
+                           if line.startswith(names[entry]))
+                self.assertIn("%d.%d up to below %d.%d" % (
+                    low_major, low_minor, high_major, high_minor), row)
+                self.assertIn("below %d.%d" % (low_major, low_minor), row)
+                self.assertIn("%d.%d and newer" % (high_major, high_minor), row)
+
+    def test_the_limits_match_the_code(self):
+        core = discovery_core
+        for phrase in ("at most %d directory levels and %d names" % (
+                           core.MAX_DEPTH, core.MAX_WALK_ENTRIES),
+                       "scripts up to %d MiB" % (core.MAX_SCRIPT_BYTES // 1048576),
+                       "sources up to %d KiB" % (core.MAX_SOURCE_BYTES // 1024),
+                       "at most %d items" % core.MAX_ITEMS):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(phrase in self.flat)
+
+    def test_the_support_algorithm_names_every_coverage_reason(self):
+        section = self.text.split("## Support status", 1)[1].split("## Support reasons", 1)[0]
+        for code in discovery_environment.WORKSPACE_CODES + (
+                "convention-plugin", "module-type-unknown", "discovery-limit-reached",
+                "discovery-incomplete", "module-inventory-unknown"):
+            with self.subTest(code=code):
+                self.assertTrue("`%s`" % code in section)
+        for reason in discovery_environment.TYPE_UNKNOWN_REASONS:
+            self.assertTrue("`%s`" % reason in section)
 
 
 if __name__ == "__main__":
