@@ -41,7 +41,9 @@ templates/
 scripts/
   validate_toolkit.py              structural validator
   check_claude_code.py             compares the installed Claude Code version
-  aat.py                           command line: validate, doctor
+  aat.py                           command line: validate, doctor, inspect
+  stdio_guard.py                   standard output failure handling shared by
+                                   aat.py and inspect_project.py
   live_smoke.py                    opt-in live smoke runner, needs --live
   test_*.py                        deterministic tests, one module per script
                                    and test_installation_docs.py for the docs

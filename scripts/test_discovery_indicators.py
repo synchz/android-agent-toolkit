@@ -24,7 +24,8 @@ import discovery_indicators  # noqa: E402
 import discovery_modules  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, materialize)
+    FIXTURE_NAMES, FILESYSTEM_ERRORS, TempRootCase, failing, discovery_sources as audited_sources, file_open_calls,
+    materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 CATEGORIES = ("dependencyInjection", "persistence", "networking")
@@ -209,9 +210,9 @@ class IndicatorsFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = [Path(c.args[0]).name for c in opened.call_args_list]
+        names = [Path(c.args[0]).name for c in file_open_calls(opened)]
         self.assertIn("App.kt", names)
         self.assertNotIn("gradlew", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),
@@ -426,9 +427,64 @@ class IndicatorsRuntimeCase(TempRootCase):
         self.write("app/src/main/kotlin/Big.kt",
                    b"import okhttp3.OkHttpClient\n" + b"x" * core.MAX_SOURCE_BYTES)
         found, _, ctx = self.indicators(self.PLUGINS)
-        self.assertEqual(found, NONE)
+        self.assertEqual(found, all_unknown("file-too-large"))
         self.assertIn(("file-too-large", "warning", "app/src/main/kotlin/Big.kt", 0),
                       self.codes(ctx))
+
+    def test_unreadable_source_keeps_a_match_from_another_file(self):
+        self.write("app/src/main/kotlin/Bad.kt", b"\xff\n")
+        self.write("app/src/main/kotlin/A.kt", b"import okhttp3.OkHttpClient\n")
+        found, _, _ = self.indicators(self.PLUGINS)
+        self.assertEqual(found, row(
+            unknown("not-utf8"), unknown("not-utf8"),
+            detected(okhttp=[ev("app/src/main/kotlin/A.kt", 1, "source-import")])))
+
+    def test_dependency_shaped_text_outside_a_declaration_is_not_evidence(self):
+        for script in (
+                b'println("androidx.room:room-runtime:2.6.1")\n',
+                b'dependencies {\n    println("androidx.room:room-runtime")\n}\n',
+                b'val room = "androidx.room:room-runtime"\n',
+                b'dependencies {\n    val room = "androidx.room:room-runtime"\n}\n',
+                b'dependencies {\n    /* implementation("androidx.room:room-runtime") */\n}\n',
+                b'dependencies {\n    println("""\nimplementation("androidx.room:room-runtime")\n"""'
+                b')\n}\n',
+                b'buildscript {\n    dependencies {\n'
+                b'        classpath("androidx.room:room-runtime")\n    }\n}\n',
+                b'dependencies {\n    description = "androidx.room:room-runtime"\n}\n',
+                b'implementation("androidx.room:room-runtime")\n'):
+            with self.subTest(script=script):
+                found, _, _ = self.indicators(script)
+                self.assertEqual(found["persistence"]["status"], "not-detected")
+
+    def test_declared_coordinates_are_evidence_in_every_declaration_form(self):
+        for script in (
+                b'dependencies {\n    implementation("androidx.room:room-runtime:2.6.1")\n}\n',
+                b"dependencies {\n    implementation 'androidx.room:room-runtime'\n}\n",
+                b'dependencies {\n    kapt("androidx.room:room-compiler")\n}\n',
+                b'dependencies {\n    debugImplementation(\n        "androidx.room:room-ktx")\n}\n'):
+            with self.subTest(script=script):
+                found, _, _ = self.indicators(script)
+                self.assertEqual(found["persistence"]["status"], "detected")
+
+    def test_catalog_accessor_outside_a_dependency_declaration_is_not_evidence(self):
+        found, _, _ = self.indicators(
+            b"println(libs.room.runtime)\ndependencies {\n    println(libs.room.runtime)\n}\n",
+            libraries={"room.runtime": "androidx.room:room-runtime"})
+        self.assertEqual(found["persistence"]["status"], "not-detected")
+        found, _, _ = self.indicators(
+            b"dependencies {\n    implementation(libs.room.runtime)\n}\n",
+            libraries={"room.runtime": "androidx.room:room-runtime"})
+        self.assertEqual(found["persistence"]["status"], "detected")
+
+    def test_unlistable_source_directory_gives_unknown_for_unmatched_categories(self):
+        self.write("app/src/main/kotlin/A.kt", b"import okhttp3.OkHttpClient\n")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found, _, ctx = self.indicators(self.PLUGINS)
+                self.assertEqual(found, row(unknown("unreadable"), unknown("unreadable"),
+                                            unknown("unreadable")))
+                self.assertIn("unreadable-directory", [f["code"] for f in ctx.findings])
 
     def test_walk_limit_gives_unknown_for_unmatched_categories(self):
         self.write("app/src/main/kotlin/A.kt", b"import okhttp3.OkHttpClient\n")
@@ -437,8 +493,7 @@ class IndicatorsRuntimeCase(TempRootCase):
         with mock.patch.object(core, "MAX_WALK_ENTRIES", 4):
             found, _, ctx = self.indicators(self.PLUGINS)
         self.assertEqual(found, row(
-            unknown("limit-reached"), unknown("limit-reached"),
-            detected(okhttp=[ev("app/src/main/kotlin/A.kt", 1, "source-import")])))
+            unknown("limit-reached"), unknown("limit-reached"), unknown("limit-reached")))
         self.assertTrue(ctx.limit_reached)
 
     def test_linked_source_directory_is_not_followed(self):

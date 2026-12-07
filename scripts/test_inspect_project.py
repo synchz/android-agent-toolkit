@@ -414,6 +414,106 @@ class NoExecutionCase(FixtureTestCase):
         self.assertEqual((tree_state(root), tree_state(outside)), (before, mine))
 
 
+class NestedModuleOwnershipCase(unittest.TestCase):
+    """A file below a nested module belongs to that module only."""
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp(prefix="aat-nested-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        self.root = base
+        files = {
+            "settings.gradle.kts": 'include(":app", ":other")\n'
+                                   'project(":other").projectDir = file("app/src/test/nested")\n',
+            "app/build.gradle.kts": 'plugins { id("com.android.library") }\n',
+            "app/src/main/kotlin/M.kt": "package m\n",
+            "app/src/test/kotlin/A.kt": "package a\n",
+            "app/src/test/nested/build.gradle.kts": 'plugins { id("com.android.library") }\n',
+            "app/src/test/nested/src/main/kotlin/N.kt":
+                "import androidx.compose.ui.Modifier\nimport okhttp3.OkHttpClient\n",
+            "app/src/test/nested/src/test/kotlin/B.kt": "package b\n",
+        }
+        for rel, text in files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        profile = inspect_project.inspect(self.root)
+        self.modules = {m["path"]: m for m in profile["modules"]}
+
+    def test_test_source_files_of_a_nested_module_are_not_counted_in_the_outer_one(self):
+        outer = self.modules[":app"]["testSourceSets"]["items"]
+        inner = self.modules[":other"]["testSourceSets"]["items"]
+        self.assertEqual([(i["name"], i["kotlinFiles"]) for i in outer], [("test", 1)])
+        self.assertEqual([(i["name"], i["kotlinFiles"]) for i in inner], [("test", 1)])
+
+    def test_sources_and_indicators_of_a_nested_module_are_not_counted_in_the_outer_one(self):
+        outer, inner = self.modules[":app"], self.modules[":other"]
+        self.assertEqual(outer["sources"]["kotlin"]["fileCount"], 2)
+        self.assertEqual(inner["sources"]["kotlin"]["fileCount"], 2)
+        self.assertEqual(outer["sources"]["compose"]["status"], "not-detected")
+        self.assertEqual(inner["sources"]["compose"]["status"], "detected")
+        self.assertEqual(outer["indicators"]["networking"]["status"], "not-detected")
+        self.assertEqual([i["id"] for i in inner["indicators"]["networking"]["items"]],
+                         ["okhttp"])
+
+
+class BrokenOutputCase(FixtureTestCase):
+    """A standard output that cannot be written must still give exit 3."""
+
+    def run_into_a_closed_pipe(self, *command):
+        """(exit code, stderr bytes) of a real process whose standard output
+        is a pipe with no reader, so the final flush fails."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            with tempfile.TemporaryFile() as errors:
+                done = subprocess.run(
+                    [sys.executable] + list(command), stdin=subprocess.DEVNULL,
+                    stdout=writer, stderr=errors, check=False, timeout=120)
+                errors.seek(0)
+                return done.returncode, errors.read()
+        finally:
+            os.close(writer)
+
+    def setUp(self):
+        self.root = materialize("single-kts")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_standalone_command_exits_3_when_standard_output_is_a_closed_pipe(self):
+        for fmt in ("text", "json"):
+            with self.subTest(format=fmt):
+                code, errors = self.run_into_a_closed_pipe(
+                    str(SCRIPTS / "inspect_project.py"), "--root", str(self.root),
+                    "--format", fmt)
+                self.assertEqual(code, 3, errors)
+                self.assertIn(b"inspect_project: internal error (BrokenPipeError)", errors)
+                self.assertNotIn(b"Exception ignored", errors)
+                self.assertNotIn(str(self.root).encode(), errors)
+
+    def test_unified_command_exits_3_when_standard_output_is_a_closed_pipe(self):
+        for fmt in ("text", "json"):
+            with self.subTest(format=fmt):
+                code, errors = self.run_into_a_closed_pipe(
+                    str(SCRIPTS / "aat.py"), "inspect", "--root", str(self.root),
+                    "--format", fmt)
+                self.assertEqual(code, 3, errors)
+                self.assertIn(b"aat: internal error (BrokenPipeError)", errors)
+                self.assertNotIn(b"Exception ignored", errors)
+
+    def test_both_entry_points_share_one_stdout_guard(self):
+        import stdio_guard
+        source = (SCRIPTS / "aat.py").read_text(encoding="utf-8")
+        self.assertNotIn("def _drop_unwritable_stdout", source)
+        self.assertIs(inspect_project.stdio_guard, stdio_guard)
+        self.assertIs(aat._sibling("stdio_guard"), sys.modules["stdio_guard"])
+
+    def test_guard_leaves_a_substituted_stream_alone(self):
+        import stdio_guard
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            stdio_guard.drop_unwritable_stdout()
+        self.assertEqual(stream.getvalue(), "")
+
+
 class UsageCase(FixtureTestCase):
     def assert_refused(self, result, text=None):
         code, out, err = result

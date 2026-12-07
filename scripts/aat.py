@@ -157,13 +157,15 @@ def build_parser():
                         help="print the toolkit version and exit")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND",
                                      required=True)
-    for name, handler, summary in (
-            ("validate", run_validate, "run the structural validator on a toolkit root"),
-            ("doctor", run_doctor, "report prerequisites without changing anything"),
-            ("inspect", run_inspect, "print a static profile of an Android project")):
+    for name, handler, summary, root_help in (
+            ("validate", run_validate, "run the structural validator on a toolkit root",
+             "workspace root directory"),
+            ("doctor", run_doctor, "report prerequisites without changing anything",
+             "workspace root directory"),
+            ("inspect", run_inspect, "print a static profile of an Android project",
+             "project directory to inspect")):
         command = commands.add_parser(name, help=summary, description=summary)
-        command.add_argument("--root", required=True, metavar="PATH",
-                             help="workspace root directory")
+        command.add_argument("--root", required=True, metavar="PATH", help=root_help)
         command.add_argument("--format", choices=FORMATS, default="text",
                              help="output format (default: text)")
         command.set_defaults(handler=handler)
@@ -287,22 +289,6 @@ def _run(argv):
     return args.handler(args)
 
 
-def _drop_unwritable_stdout():
-    """After a failed flush, stop the interpreter from failing again at exit
-    (it would print a second message and exit 120)."""
-    if sys.stdout is not sys.__stdout__:
-        return
-    try:
-        sys.stdout.flush()
-    except (OSError, ValueError):
-        try:
-            null = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(null, sys.stdout.fileno())
-            os.close(null)
-        except (OSError, ValueError):
-            pass
-
-
 def main(argv=None) -> int:
     try:
         try:
@@ -312,7 +298,10 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001 - the documented failure guard
         # The class name only: the text may hold a path or other private data.
         print("aat: internal error (%s)" % exc.__class__.__name__, file=sys.stderr)
-        _drop_unwritable_stdout()
+        try:
+            _sibling("stdio_guard").drop_unwritable_stdout()
+        except Exception:  # noqa: BLE001 - the exit code must still be 3
+            pass
         return 3
 
 

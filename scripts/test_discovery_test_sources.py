@@ -10,6 +10,8 @@ temporary directories at run time. No process is started, no build script is
 evaluated and nothing is fetched. Standard library only.
 """
 
+import errno
+import os
 import shutil
 import sys
 import unittest
@@ -23,7 +25,8 @@ import discovery_modules  # noqa: E402
 import discovery_test_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, materialize)
+    FIXTURE_NAMES, FILESYSTEM_ERRORS, TempRootCase, failing, discovery_sources as audited_sources, file_open_calls,
+    materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 
@@ -143,9 +146,9 @@ class TestSourcesFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = [Path(c.args[0]).name for c in opened.call_args_list]
+        names = [Path(c.args[0]).name for c in file_open_calls(opened)]
         self.assertNotIn("gradlew", names)
         self.assertNotIn("FakeApi.kt", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),
@@ -191,6 +194,49 @@ class TestSourcesRuntimeCase(TempRootCase):
         found = discovery_test_sources.discover_test_source_sets(ctx, module or self.module())
         self.assertEqual(profile_fragment_failures("testSourceSets", found), set())
         return found, ctx
+
+    def test_unlistable_source_directory_gives_unknown_test_source_sets(self):
+        self.write("app/src/test/kotlin/A.kt")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found = discovery_test_sources.discover_test_source_sets(
+                        ctx, self.module())
+                self.assertEqual(profile_fragment_failures("testSourceSets", found), set())
+                self.assertEqual((found["status"], found["reason"], found["items"]),
+                                 ("unknown", "unreadable", []))
+                self.assertIn(("unreadable-directory", "warning", "app/src", 0),
+                              [(f["code"], f["severity"], f["path"], f["line"])
+                               for f in ctx.findings])
+
+    def test_unlistable_test_directory_gives_unknown_test_source_sets(self):
+        self.write("app/src/test/kotlin/A.kt")
+        real = os.scandir
+        calls = []
+
+        def scandir(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise PermissionError(errno.EACCES, "denied")
+            return real(*args, **kwargs)
+
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "scandir", scandir):
+            found = discovery_test_sources.discover_test_source_sets(ctx, self.module())
+        self.assertEqual((found["status"], found["reason"]), ("unknown", "unreadable"))
+
+    def test_nested_module_directories_are_not_counted_in_the_outer_module(self):
+        self.write("app/src/test/kotlin/A.kt")
+        self.write("app/src/test/nested/src/test/kotlin/B.kt")
+        self.write("app/src/test/nested/src/test/java/C.java")
+        ctx = core.Context(self.root)
+        outer = discovery_test_sources.discover_test_source_sets(
+            ctx, self.module(), ["app/src/test/nested", "", "."])
+        self.assertEqual([(i["kotlinFiles"], i["javaFiles"]) for i in outer["items"]], [(1, 0)])
+        inner = discovery_test_sources.discover_test_source_sets(
+            ctx, self.module("app/src/test/nested"), ["app"])
+        self.assertEqual([(i["kotlinFiles"], i["javaFiles"]) for i in inner["items"]], [(1, 1)])
 
     def test_variants_and_fixtures_are_classified_and_sorted(self):
         for rel in ("testFixtures/kotlin/F.kt", "androidTestDebug/java/D.java",

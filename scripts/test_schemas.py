@@ -360,8 +360,16 @@ def doctor_problems(document):
     return {name for name, holds in rules.items() if not holds}
 
 
+# Observations whose value is a path: (section, field) for the workspace and
+# the version catalog, and the field of a module.
+PATH_VALUED = {("workspace", "gradleRoot"), ("workspace", "settingsFile"),
+               ("workspace", "rootBuildFile"), ("workspace", "wrapper"),
+               ("workspace", "buildSrc"), ("versionCatalog", "file")}
+
+
 def _profile_paths(document):
-    """Every relative path or directory of a profile.
+    """Every relative path or directory of a profile, including the value of
+    each observation that holds a path.
 
     A module's `path` is a Gradle path, and its empty `directory` means unknown.
     """
@@ -371,6 +379,10 @@ def _profile_paths(document):
             value = obj.get(key)
             if isinstance(value, str) and not (module and (key == "path" or value == "")):
                 yield value
+        path_valued = (tuple(at) in PATH_VALUED or (len(at) == 3 and at[0] == "modules"
+                                                    and at[2] == "buildFile"))
+        if path_valued and isinstance(obj.get("value"), str) and obj["value"]:
+            yield obj["value"]
 
 
 def _status_holds(obj):
@@ -399,7 +411,8 @@ def profile_problems(document):
     for path in _profile_paths(document):
         parts = path.split("/")
         if ("\\" in path or ".." in parts or "" in parts
-                or (path != "." and "." in parts)):
+                or (path != "." and "." in parts) or path.startswith("/")
+                or re.match(r"[A-Za-z]:", path)):
             rules["relative-paths"] = False
     found = document["findings"]
     rules["findings-order"] = found == sorted(found, key=lambda f: (
@@ -789,6 +802,18 @@ class ExamplesCase(unittest.TestCase):
             (valid, set_at(directory, "app\\src\\test"), {"relative-paths"}),
             (valid, set_at(("modules", 1, "directory"), "app/."), {"relative-paths"}),
             (valid, set_at(("modules", 1, "directory"), ""), set()),
+            (valid, set_at(directory, "../outside"), {"relative-paths"}),
+            (valid, set_at(directory, "C:/private/file"), {"relative-paths"}),
+            (valid, set_at(directory, "c:relative"), {"relative-paths"}),
+            (valid, set_at(("workspace", "settingsFile", "value"), "../settings.gradle.kts"),
+             {"relative-paths"}),
+            (valid, set_at(("workspace", "gradleRoot", "value"), "D:/project"),
+             {"relative-paths"}),
+            (valid, set_at(("workspace", "gradleRoot", "value"), "app/.."),
+             {"relative-paths"}),
+            (valid, set_at(("workspace", "gradleRoot", "value"), "."), set()),
+            (valid, set_at(("modules", 1, "buildFile", "value"), "..\\x\\build.gradle"),
+             {"relative-paths"}),
             # findings-order and modules-order
             (missing, unsorted_findings, {"findings-order"}),
             (valid, reverse_at("modules"), {"modules-order"}),

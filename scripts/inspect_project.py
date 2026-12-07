@@ -38,6 +38,7 @@ import discovery_modules  # noqa: E402
 import discovery_sources  # noqa: E402
 import discovery_test_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
+import stdio_guard  # noqa: E402
 
 FORMATS = ("text", "json")
 PROG = "inspect_project"
@@ -45,7 +46,11 @@ PROG = "inspect_project"
 
 def inspect(root):
     """The project profile of the directory root."""
-    ctx = core.Context(root)
+    with core.Context(root) as ctx:
+        return _inspect(ctx)
+
+
+def _inspect(ctx):
     workspace = discovery_workspace.discover_workspace(ctx)
     settings, modules = discovery_modules.discover_settings(ctx, workspace)
     catalog, index = discovery_build.discover_version_catalog(ctx, workspace)
@@ -58,10 +63,13 @@ def inspect(root):
             ctx, module, others, script["plugins"])
         module["indicators"] = discovery_indicators.discover_indicators(
             ctx, module, others, index, script)
-        module["testSourceSets"] = discovery_test_sources.discover_test_source_sets(ctx, module)
+        module["testSourceSets"] = discovery_test_sources.discover_test_source_sets(
+            ctx, module, others)
         declarations += [(p["id"], p["version"], p["evidence"]) for p in script["plugins"]]
+    declarations += ctx.plugin_version_conflicts
     environment = discovery_environment.discover_environment(ctx, workspace, declarations)
-    support = discovery_environment.summarize_support(ctx.findings, settings, environment)
+    support = discovery_environment.summarize_support(
+        ctx.findings, settings, environment, modules)
     return {
         "schemaVersion": core.SCHEMA_VERSION,
         "tool": core.TOOL,
@@ -184,6 +192,7 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001 - the documented failure guard
         # The class name only: the text may hold a path or other private data.
         print("%s: internal error (%s)" % (PROG, exc.__class__.__name__), file=sys.stderr)
+        stdio_guard.drop_unwritable_stdout()
         return 3
 
 

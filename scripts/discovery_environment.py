@@ -6,8 +6,9 @@ URL, and the Android Gradle Plugin and Kotlin versions from the plugin
 declarations passed in, each an environment entry with evidence or an
 explicit reason, and a support level from SUPPORT_TABLE.
 
-summarize_support(findings, settings, environment) returns the `support`
-part: supported, partial or unsupported, with sorted unique reason codes.
+summarize_support(findings, settings, environment, modules) returns the
+`support` part: supported, partial or unsupported, with sorted unique reason
+codes.
 
 Only the wrapper properties file is read. No host information is reported and
 no local configuration file (gradle.properties, local.properties) is opened.
@@ -40,6 +41,7 @@ SUPPORT_TABLE = {
 
 WORKSPACE_CODES = ("no-gradle-project", "unsupported-build-system",
                    "multiple-gradle-roots", "conflicting-settings-files")
+TYPE_UNKNOWN_REASONS = ("unresolved-alias", "not-literal", "ambiguous")
 ENVIRONMENT_FIELDS = ("gradle", "androidGradlePlugin", "kotlin")
 ENVIRONMENT_REASONS = {
     "unsupported": "environment-unsupported",
@@ -48,7 +50,12 @@ ENVIRONMENT_REASONS = {
 }
 
 MAX_VALUE_LENGTH = 200
-_MAJOR_MINOR = re.compile(r"^(\d+)\.(\d+)")
+# Version grammar. A fixed release is two to four numeric parts. A prerelease
+# is a fixed release with a "-" qualifier (rc, beta, snapshot, milestone ...).
+# Anything else, such as a dynamic selector ("8.+", "[8.0,9.0)", "latest.release")
+# or a malformed text ("8.4invalid"), has no support level.
+_RELEASE = re.compile(r"(\d+)\.(\d+)(?:\.\d+){0,2}")
+_PRERELEASE = re.compile(r"(\d+)\.(\d+)(?:\.\d+){0,2}-[A-Za-z0-9][A-Za-z0-9.+-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _URL_LINE = re.compile(r"^distributionUrl(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*)$")
 _ESCAPE = re.compile(r"\\(.)")
@@ -56,8 +63,13 @@ _DISTRIBUTION = re.compile(r"^gradle-(.+)-(?:bin|all)\.zip$")
 
 
 def support_level(entry, value):
-    """The support level of a detected value for one entry of SUPPORT_TABLE."""
-    match = _MAJOR_MINOR.match(value)
+    """The support level of a detected value for one entry of SUPPORT_TABLE.
+
+    A fixed release and a prerelease are compared with the table by their
+    major and minor numbers. A dynamic selector or a malformed version is
+    unknown, never read by its numeric prefix.
+    """
+    match = _RELEASE.fullmatch(value) or _PRERELEASE.fullmatch(value)
     if not match:
         return "unknown"
     version = (int(match.group(1)), int(match.group(2)))
@@ -153,12 +165,41 @@ def discover_environment(ctx, workspace, declarations):
     }
 
 
-def summarize_support(findings, settings, environment):
-    """The `support` object of the profile (contract section 5.2)."""
+def _coverage_reasons(findings, modules):
+    """Reason codes for conditions that stop static discovery from covering
+    the project: build logic in plugins or aliases that cannot be resolved,
+    a limit that cut a search and a directory that could not be listed. An
+    ordinary absence, such as a module with no test source set, is not one."""
+    reasons = set()
+    for module in modules:
+        script_type = module["buildScript"]["type"]
+        if script_type["status"] != "unknown":
+            continue
+        if script_type["reason"] == "convention-plugin":
+            reasons.add("convention-plugin")
+        elif script_type["reason"] in TYPE_UNKNOWN_REASONS:
+            reasons.add("module-type-unknown")
+    codes = {f["code"] for f in findings}
+    if "limit-reached" in codes:
+        reasons.add("discovery-limit-reached")
+    if codes & {"unreadable-directory", "unreadable-path"}:
+        reasons.add("discovery-incomplete")
+    return reasons
+
+
+def summarize_support(findings, settings, environment, modules=()):
+    """The `support` object of the profile (contract section 5.2).
+
+    modules is the module list with each `buildScript`; a module whose type
+    is unknown because of a convention plugin, an unresolved alias, a plugin
+    id that is not a literal or conflicting Android plugins makes the profile
+    partial, as does a cut or incomplete search.
+    """
     blocking = {f["code"] for f in findings if f["code"] in WORKSPACE_CODES}
     if blocking:
         return {"status": "unsupported", "reasons": sorted(blocking)}
     reasons = {f["code"] for f in findings if f["severity"] == "unsupported"}
+    reasons |= _coverage_reasons(findings, modules)
     if settings["moduleInventory"]["status"] == "unknown":
         reasons.add("module-inventory-unknown")
     for name in ENVIRONMENT_FIELDS:

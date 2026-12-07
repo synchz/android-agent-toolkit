@@ -1,8 +1,8 @@
 # Continuous integration
 
-`.github/workflows/ci.yml` runs the same commands as this page. Run all
-the commands locally before opening a pull request. Change this page and the
-workflow together.
+`.github/workflows/ci.yml` runs the same commands as this page. Run them
+locally before opening a pull request. Change this page and the workflow
+together.
 
 ## Commands
 

@@ -5,9 +5,16 @@ part of a project profile (project name and module inventory) and the module
 list, each module holding `path`, `directory`, `declaredIn` and `buildFile`.
 
 The settings file is read as text. Only literal `include` arguments, a
-literal `rootProject.name` and a literal `projectDir = file("...")` are used.
-Anything computed, included builds and `includeFlat` become findings on ctx.
-Module build files are looked for by name and never read.
+literal `rootProject.name` and a literal `projectDir = file("...")` are used,
+and only as top-level statements: an include or projectDir assignment inside a
+block (a condition, a loop, a function, a callback) or guarded by an `if`,
+`else`, `for` or `while` without braces may not run, so it is a finding and the
+module inventory is unknown. Anything computed, included builds and
+`includeFlat` also become findings on ctx. Module directories are resolved
+from the Gradle root: the default directory of a module is below the directory
+of its parent module, and an explicit `projectDir` is relative to the Gradle
+root. A module whose directory, or whose parent's, cannot be known has no
+directory. Module build files are looked for by name and never read.
 
 Static only: this module starts no process, evaluates no text, reads no
 environment variable and opens no network connection. Standard library only.
@@ -24,6 +31,7 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 KEYWORD = re.compile(r"(?<![\w$])(include|includeBuild|includeFlat)\b")
 PROJECT_NAME = re.compile(r"^[ \t]*rootProject\s*\.\s*name\s*=(?!=)", re.M)
 PROJECT_DIR = re.compile(r"(?<![\w$])projectDir\s*=(?!=)")
+GUARDING_WORDS = ("if", "for", "while", "when")
 PROJECT_CALL = re.compile(r"\s*project\s*\(\s*(.+?)\s*\)\s*\.\s*")
 FILE_CALL = re.compile(r"\s*file\s*\(\s*(.+?)\s*\)\s*;?\s*")
 OPENING, CLOSING = "([{", ")]}"
@@ -104,6 +112,26 @@ def _groovy_end(masked, start):
     return len(masked)
 
 
+def _guarded(masked, offset):
+    """True when the statement at offset may not run: it follows `else`, `->`,
+    `&&`, `||` or `?:`, or the closing parenthesis of `if (...)`, `for (...)`,
+    `while (...)` or `when (...)`, with no brace between."""
+    before = masked[:offset].rstrip()
+    if before.endswith((")")):
+        depth = 0
+        for index in range(len(before) - 1, -1, -1):
+            if before[index] == ")":
+                depth += 1
+            elif before[index] == "(":
+                depth -= 1
+                if depth == 0:
+                    word = re.search(r"([A-Za-z_]\w*)\s*$", before[:index])
+                    return bool(word) and word.group(1) in GUARDING_WORDS
+        return False
+    return bool(re.search(r"(?<![\w$])else$", before)) or before.endswith(
+        ("->", "&&", "||", "?:"))
+
+
 def _arguments(text, masked, start, end):
     """(start, end) of each argument between start and end, split at
     top-level commas; empty arguments are left out."""
@@ -147,6 +175,7 @@ class _Parser:
         self.explicit = set()
         self.include_proof = []
         self.dynamic = False
+        self.conditional = False
         self.directories = {}
         self.overrides = {}
 
@@ -155,6 +184,11 @@ class _Parser:
 
     def unsupported(self, code, offset, message):
         self.ctx.add_finding(code, "unsupported", self.path, self.line(offset), message)
+
+    def conditional_context(self, offset):
+        """True when the statement at offset is not a top-level statement."""
+        depth = self.masked.count("{", 0, offset) - self.masked.count("}", 0, offset)
+        return depth != 0 or _guarded(self.masked, offset)
 
     def project_name(self):
         match = PROJECT_NAME.search(self.masked)
@@ -181,13 +215,14 @@ class _Parser:
                                  "%s adds another build; included builds are not "
                                  "inspected." % name)
             else:
+                conditional = self.conditional_context(offset)
                 for start, end in _include_arguments(self.text, self.masked,
                                                      match.end()) or ():
-                    self.include(start, end)
+                    self.include(start, end, conditional)
         for match in PROJECT_DIR.finditer(self.masked):
             self.project_dir(match)
 
-    def include(self, start, end):
+    def include(self, start, end, conditional=False):
         argument = self.text[start:end]
         first = start + len(argument) - len(argument.lstrip())
         line = self.line(first)
@@ -198,6 +233,12 @@ class _Parser:
             self.unsupported("dynamic-module-inclusion", first,
                              "An include argument is not a literal module path; the "
                              "module list may be incomplete.")
+            return
+        if conditional:
+            self.conditional = True
+            self.unsupported("conditional-module-inclusion", first,
+                             "An include is inside a block or after a condition; it may "
+                             "not run, so the module list may be incomplete.")
             return
         proof = core.evidence(self.path, line, "settings-include")
         self.include_proof.append(proof)
@@ -216,6 +257,12 @@ class _Parser:
         if value:
             literal = core.string_literal(value.group(1))
             directory = _relative_directory(literal) if literal is not None else None
+        if module is not None and self.conditional_context(match.start()):
+            self.directories[module] = ""
+            self.unsupported("conditional-project-directory", match.start(),
+                             "A projectDir assignment is inside a block or after a "
+                             "condition; the module directory is not known.")
+            return
         if module is not None and directory is not None:
             self.directories[module] = directory
             self.overrides.setdefault(module, []).append(
@@ -228,6 +275,30 @@ class _Parser:
                          "module directory is not known.")
 
 
+def _module_directory(module, root, directories, memo=None):
+    """The directory of a module relative to the inspected root, or "" when it
+    cannot be known.
+
+    An explicit projectDir is relative to the Gradle root. Otherwise the
+    directory is the name of the module below the directory of its parent
+    module, which is itself resolved the same way; a parent whose directory is
+    unknown makes its children unknown.
+    """
+    memo = {} if memo is None else memo
+    if module in memo:
+        return memo[module]
+    if module == ROOT_PATH:
+        found = root
+    elif module in directories:
+        found = core.join(root, directories[module]) if directories[module] else ""
+    else:
+        parent, _, name = module.rpartition(":")
+        parent_directory = _module_directory(parent or ROOT_PATH, root, directories, memo)
+        found = core.join(parent_directory, name) if parent_directory else ""
+    memo[module] = found
+    return found
+
+
 def _build_file(ctx, directory, explicit, missing_at):
     """The buildFile observation of a module directory; findings go to ctx."""
     if directory == "":
@@ -236,14 +307,16 @@ def _build_file(ctx, directory, explicit, missing_at):
     if kind == "link":
         ctx.note_link(directory)
         return core.observation("unknown", reason="symbolic-link")
+    if kind == "unreadable":
+        return core.observation("unknown", reason="unreadable")
     if kind != "dir":
         if explicit and missing_at:
             ctx.add_finding("module-directory-missing", "warning", missing_at[0],
                             missing_at[1], "The directory %s of an included module does "
                             "not exist." % directory)
         return core.observation("unknown", reason="module-directory-missing")
-    found, blocked = discovery_workspace._regular_files(ctx, directory,
-                                                        discovery_workspace.BUILD_FILES)
+    found, blocked = discovery_workspace.regular_files(ctx, directory,
+                                                       discovery_workspace.BUILD_FILES)
     proof = [core.evidence(p, 0, "build-file") for p in found]
     if len(found) > 1:
         ctx.add_finding("conflicting-build-files", "warning", directory, 0,
@@ -260,17 +333,11 @@ def _build_file(ctx, directory, explicit, missing_at):
     return core.observation("not-detected", reason="not-present")
 
 
-def _evidence_list(items):
-    """Evidence sorted by (path, line, rule), unique, cut to MAX_EVIDENCE."""
-    unique = {(e["path"], e["line"], e["rule"]) for e in items}
-    return [core.evidence(*key) for key in sorted(unique)[:core.MAX_EVIDENCE]]
-
-
 def _module(ctx, path, directory, declared, explicit, missing_at):
     return {
         "path": path,
         "directory": directory,
-        "declaredIn": _evidence_list(declared),
+        "declaredIn": core.evidence_list(declared),
         "buildFile": _build_file(ctx, directory, explicit, missing_at),
     }
 
@@ -305,19 +372,18 @@ def discover_settings(ctx, workspace):
         ctx.note_limit(path, "More than %d modules are declared; only the first %d by path "
                        "are listed." % (core.MAX_ITEMS, core.MAX_ITEMS))
     modules = []
+    memo = {}
     for module in paths:
         declared = parser.declared.get(module, [])
-        if module == ROOT_PATH:
-            directory = root
-        else:
-            directory = parser.directories.get(
-                module, core.join(root, *module[1:].split(":")))
+        directory = _module_directory(module, root, parser.directories, memo)
         missing_at = (path, min(e["line"] for e in declared)) if declared else None
         modules.append(_module(ctx, module, directory, declared + parser.overrides.get(
             module, []), module in parser.explicit, missing_at))
 
     if parser.dynamic:
         inventory = core.observation("unknown", reason="dynamic-include")
+    elif parser.conditional:
+        inventory = core.observation("unknown", reason="conditional-include")
     elif limited:
         inventory = core.observation("unknown", reason="limit-reached")
     else:

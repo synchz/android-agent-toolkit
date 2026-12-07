@@ -7,11 +7,14 @@ use, each with evidence.
 
 The walk of `<module directory>/src` does not enter the directories in
 other_dirs, so a module nested in another one is counted once. Compose is
-detected from `compose = true` in the build script, the applied Compose
-compiler plugin in plugins (the `buildScript.plugins` list of the module) or
-an `import androidx.compose.` line in a Kotlin file. A Kotlin file over the
-source size limit is counted but not scanned. Files are read as text only;
-nothing is parsed or evaluated.
+detected from `compose = true` inside `buildFeatures` inside `android`, or
+`android.buildFeatures.compose = true`, in the build script, the applied Compose compiler plugin in plugins (the
+`buildScript.plugins` list of the module) or an `import androidx.compose.`
+line in the code of a Kotlin file, comments and string literals excluded. A
+Kotlin file that cannot be read (over the source size limit, not UTF-8,
+unreadable) is counted but not scanned, and without other evidence Compose is
+then unknown with the reason of the read, never not-detected. Files are read
+as text only; nothing is parsed or evaluated.
 
 Static only: this module starts no process, evaluates no text, reads no
 environment variable and opens no network connection. Standard library only.
@@ -22,7 +25,11 @@ import re
 import discovery_core as core
 
 COMPOSE_PLUGIN = "org.jetbrains.kotlin.plugin.compose"
-COMPOSE_FEATURE = re.compile(r"(?<![\w$])compose(?:[ \t]*=(?!=)[ \t]*|[ \t]+)true\b")
+COMPOSE_FEATURE = re.compile(
+    r"(?:^|(?<=[{;]))[ \t]*(compose)(?:[ \t]*=(?!=)[ \t]*|[ \t]+)true\b", re.M)
+COMPOSE_DOTTED = re.compile(
+    r"(?<![\w$.])android\s*\.\s*buildFeatures\s*\.\s*(compose)"
+    r"(?:[ \t]*=(?!=)[ \t]*|[ \t]+)true\b")
 COMPOSE_IMPORT = re.compile(r"^[ \t]*import[ \t]+androidx\.compose\.", re.M)
 COUNTS = (
     ("kotlin", "kotlin-source", "no-kotlin-source"),
@@ -65,8 +72,17 @@ def _build_file_compose(ctx, module):
         return [], reason
     stripped = core.strip_comments(text)
     masked = core.mask_strings(stripped)
-    found = [core.evidence(path, core.line_of(stripped, match.start()), "compose-build-feature")
-             for match in COMPOSE_FEATURE.finditer(masked)]
+    found = []
+    for opening, close in core.find_blocks(stripped, "android"):
+        for inner, end in core.find_blocks(stripped, "buildFeatures"):
+            if not opening < inner < close:
+                continue
+            for match in COMPOSE_FEATURE.finditer(masked, inner + 1, end):
+                found.append(core.evidence(path, core.line_of(stripped, match.start(1)),
+                                           "compose-build-feature"))
+    for match in COMPOSE_DOTTED.finditer(masked):
+        found.append(core.evidence(path, core.line_of(stripped, match.start(1)),
+                                   "compose-build-feature"))
     return found, ""
 
 
@@ -80,16 +96,20 @@ def _plugin_compose(plugins):
 
 
 def _import_compose(ctx, kotlin_files):
-    found = []
+    """(evidence, reason): compose import lines of the Kotlin files, found in
+    code only, and the reason of the first file that could not be read."""
+    found, unread = [], ""
     for path in kotlin_files:
-        text, _ = ctx.read_text(path, core.MAX_SOURCE_BYTES)
+        text, reason = ctx.read_text(path, core.MAX_SOURCE_BYTES)
         if text is None:
+            unread = unread or reason
             continue
-        match = COMPOSE_IMPORT.search(text)
+        masked = core.mask_strings(core.strip_comments(text))
+        match = COMPOSE_IMPORT.search(masked)
         if match:
             found.append(core.evidence(path, core.line_of(text, match.start()),
                                        "compose-import"))
-    return found
+    return found, unread
 
 
 def _compose(proof, reason):
@@ -107,9 +127,12 @@ def discover_sources(ctx, module, other_dirs, plugins):
     module's `buildScript.plugins` list and may be empty.
     """
     directory = module["directory"]
-    if not directory or ctx.kind(directory) != "dir":
+    directory_kind = ctx.kind(directory) if directory else None
+    if directory_kind != "dir":
         build_file = module["buildFile"]
         reason = build_file["reason"] if build_file["status"] == "unknown" else ""
+        if directory_kind == "unreadable":
+            reason = "unreadable"
         return _all_unknown(reason or "module-directory-missing")
     proof, unread = _build_file_compose(ctx, module)
     proof += _plugin_compose(plugins)
@@ -119,6 +142,8 @@ def discover_sources(ctx, module, other_dirs, plugins):
         if kind == "link":
             ctx.note_link(src)
             count = core.count_observation("unknown", reason="symbolic-link")
+        elif kind == "unreadable":
+            count = core.count_observation("unknown", reason="unreadable")
         else:
             count = core.count_observation("not-detected", reason="no-source-directory")
         return {"kotlin": count, "java": count, "compose": _compose(proof, unread),
@@ -133,13 +158,14 @@ def discover_sources(ctx, module, other_dirs, plugins):
     result = {}
     for name, rule, absent in COUNTS:
         paths = grouped[name]
-        if files.limited:
-            result[name] = core.count_observation("unknown", reason="limit-reached")
+        if files.problem:
+            result[name] = core.count_observation("unknown", reason=files.problem)
         elif paths:
             result[name] = core.count_observation(
                 "detected", len(paths), evidence=[core.evidence(p, 0, rule) for p in paths])
         else:
             result[name] = core.count_observation("not-detected", reason=absent)
-    proof += _import_compose(ctx, grouped["kotlin"])
-    result["compose"] = _compose(proof, unread or ("limit-reached" if files.limited else ""))
+    imported, unread_source = _import_compose(ctx, grouped["kotlin"])
+    proof += imported
+    result["compose"] = _compose(proof, unread or files.problem or unread_source)
     return {key: result[key] for key in ("kotlin", "java", "compose", "xmlLayouts")}

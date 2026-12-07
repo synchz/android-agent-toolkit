@@ -21,11 +21,12 @@ WRAPPER_SCRIPTS = ("gradlew", "gradlew.bat")
 FIELDS = ("gradleRoot", "settingsFile", "rootBuildFile", "dsl", "wrapper", "buildSrc")
 
 
-def _regular_files(ctx, directory, names):
+def regular_files(ctx, directory, names):
     """(paths of the names that are regular files, reason for one that is not).
 
-    A link is recorded and never followed; the reason is "symbolic-link" or
-    "not-regular-file" when a name exists but cannot be used, else "".
+    A link is recorded and never followed; the reason is "symbolic-link",
+    "unreadable" or "not-regular-file" when a name exists or may exist but
+    cannot be used, else "".
     """
     found, blocked = [], ""
     for name in names:
@@ -36,15 +37,20 @@ def _regular_files(ctx, directory, names):
         elif kind == "link":
             ctx.note_link(rel)
             blocked = blocked or "symbolic-link"
+        elif kind == "unreadable":
+            blocked = blocked or "unreadable"
         elif kind is not None:
             blocked = blocked or "not-regular-file"
     return found, blocked
 
 
 def _subdirectories(ctx, directory):
-    """Searchable directories directly in directory; links are recorded."""
+    """(searchable directories directly in directory, reason the listing is
+    incomplete or ""); links are recorded. At most core.MAX_WALK_ENTRIES names
+    are read."""
     found = []
-    for name, kind in ctx.entries(directory):
+    listing = ctx.entries(directory)
+    for name, kind in listing:
         if core.skipped_name(name):
             continue
         rel = core.join(directory, name)
@@ -52,20 +58,34 @@ def _subdirectories(ctx, directory):
             found.append(rel)
         elif kind == "link":
             ctx.note_link(rel)
-    return found
+    problem = "limit-reached" if listing.truncated else "unreadable" if listing.incomplete else ""
+    return found, problem
 
 
 def _nested_candidates(ctx):
-    """Settings files of the shallowest level, one or two below the root."""
-    level = _subdirectories(ctx, ".")
+    """(settings files of the shallowest level, one or two below the root,
+    reason the search was incomplete or "")."""
+    level, problem = _subdirectories(ctx, ".")
     for depth in (1, 2):
         candidates = []
         for directory in level:
-            candidates += _regular_files(ctx, directory, SETTINGS_FILES)[0]
+            found, blocked = regular_files(ctx, directory, SETTINGS_FILES)
+            candidates += found
+            problem = problem or (blocked if blocked == "unreadable" else "")
         if candidates or depth == 2:
-            return candidates
-        level = [sub for directory in level for sub in _subdirectories(ctx, directory)]
-    return []
+            return candidates, problem
+        deeper = []
+        for directory in level:
+            subdirectories, reason = _subdirectories(ctx, directory)
+            deeper += subdirectories
+            problem = problem or reason
+        level = deeper
+    return [], problem
+
+
+def _unreadable_reason(*reasons):
+    """"unreadable" when a root file could not be examined, else ""."""
+    return "unreadable" if "unreadable" in reasons else ""
 
 
 def _parent(path):
@@ -80,13 +100,19 @@ def _all_unknown(gradle_root=None):
     return workspace
 
 
-def _no_gradle_root(ctx):
+def _no_gradle_root(ctx, problem):
+    """The workspace when no Gradle root was found. When the search was
+    incomplete, absence is not claimed: the root is unknown, with the reason."""
     for name in OTHER_BUILD_FILES:
-        if ctx.kind(name) == "file":
+        kind = ctx.kind(name)
+        problem = problem or ("unreadable" if kind == "unreadable" else "")
+        if kind == "file":
             ctx.add_finding("unsupported-build-system", "unsupported", name, 0,
                             "A %s build file was found and no Gradle settings or build "
                             "file; only Gradle projects are inspected." % name)
             return _all_unknown()
+    if problem:
+        return _all_unknown(core.observation("unknown", reason=problem))
     ctx.add_finding("no-gradle-project", "unsupported", ".", 0,
                     "No Gradle settings or build file was found at the root or up to "
                     "two levels below it.")
@@ -122,9 +148,11 @@ def _wrapper(ctx, root):
         return core.observation("unknown", reason="symbolic-link")
     if kind is None:
         return core.observation("not-detected", reason="not-present")
+    if kind == "unreadable":
+        return core.observation("unknown", reason="unreadable")
     if kind != "file":
         return core.observation("unknown", reason="not-regular-file")
-    scripts = _regular_files(ctx, root, WRAPPER_SCRIPTS)[0]
+    scripts = regular_files(ctx, root, WRAPPER_SCRIPTS)[0]
     proof = ([core.evidence(properties, 0, "wrapper-properties")]
              + [core.evidence(p, 0, "wrapper-script") for p in scripts])
     return core.observation("detected", properties, evidence=proof)
@@ -139,13 +167,15 @@ def _build_src(ctx, root):
     if kind == "link":
         ctx.note_link(path)
         return core.observation("unknown", reason="symbolic-link")
+    if kind == "unreadable":
+        return core.observation("unknown", reason="unreadable")
     return core.observation("not-detected", reason="not-present")
 
 
 def discover_workspace(ctx):
     """The `workspace` object of the profile for ctx.root; findings go to ctx."""
-    settings, settings_blocked = _regular_files(ctx, ".", SETTINGS_FILES)
-    builds, builds_blocked = _regular_files(ctx, ".", BUILD_FILES)
+    settings, settings_blocked = regular_files(ctx, ".", SETTINGS_FILES)
+    builds, builds_blocked = regular_files(ctx, ".", BUILD_FILES)
     if settings:
         root, root_proof = ".", [core.evidence(p, 0, "settings-file") for p in settings]
     elif builds:
@@ -154,10 +184,11 @@ def discover_workspace(ctx):
                         "The Gradle root was found through a build file only; there is "
                         "no settings file.")
     else:
-        candidates = _nested_candidates(ctx)
+        candidates, problem = _nested_candidates(ctx)
         directories = sorted({_parent(p) for p in candidates})
         if not directories:
-            return _no_gradle_root(ctx)
+            return _no_gradle_root(ctx, problem or _unreadable_reason(
+                settings_blocked, builds_blocked))
         if len(directories) > 1:
             for path in candidates:
                 ctx.add_finding("multiple-gradle-roots", "unsupported", path, 0,
@@ -169,8 +200,8 @@ def discover_workspace(ctx):
         root = directories[0]
         ctx.add_finding("nested-gradle-root", "info", root, 0,
                         "The Gradle root is a subdirectory of the inspected root.")
-        settings, settings_blocked = _regular_files(ctx, root, SETTINGS_FILES)
-        builds, builds_blocked = _regular_files(ctx, root, BUILD_FILES)
+        settings, settings_blocked = regular_files(ctx, root, SETTINGS_FILES)
+        builds, builds_blocked = regular_files(ctx, root, BUILD_FILES)
         root_proof = [core.evidence(p, 0, "settings-file") for p in settings]
     if len(settings) > 1:
         ctx.add_finding("conflicting-settings-files", "unsupported", root, 0,

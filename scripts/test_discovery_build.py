@@ -24,7 +24,7 @@ import discovery_core as core  # noqa: E402
 import discovery_modules  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources, materialize)
+    FIXTURE_NAMES, TempRootCase, discovery_sources, file_open_calls, materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 TOML = "gradle/libs.versions.toml"
@@ -395,10 +395,10 @@ class BuildFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(flags)
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = sorted(Path(c.args[0]).name for c in opened.call_args_list)
+        names = sorted(Path(c.args[0]).name for c in file_open_calls(opened))
         self.assertNotIn("gradlew", names)
         self.assertIn("libs.versions.toml", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),
@@ -551,6 +551,34 @@ class CatalogRuntimeCase(RuntimeBase):
 
 class ScriptRuntimeCase(RuntimeBase):
     """Build scripts written at run time."""
+
+    def test_conflicting_plugin_versions_are_not_resolved_to_the_first(self):
+        found, findings = self.build(
+            "plugins {\n"
+            '    id("com.android.application") version "8.1.0"\n'
+            '    id("com.android.application") version "8.5.0" apply false\n'
+            '    id("a.same") version "1.0"\n'
+            '    id("a.same") version "1.0"\n'
+            '    id("a.later")\n'
+            '    id("a.later") version "2.0"\n'
+            "}\n")
+        versions = {p["id"]: p["version"] for p in found["plugins"]}
+        self.assertEqual(versions, {"com.android.application": "", "a.same": "1.0",
+                                    "a.later": "2.0"})
+        self.assertIn(("conflicting-plugin-versions", "warning", APP, 2), findings)
+        self.assertEqual([f for f in findings if f[0] == "conflicting-plugin-versions"],
+                         [("conflicting-plugin-versions", "warning", APP, 2)])
+
+    def test_conflicting_plugin_versions_reach_the_environment_as_ambiguous(self):
+        import inspect_project
+        self.write("settings.gradle.kts", b'include(":app")\n')
+        self.write("app/" + KTS, b'plugins {\n    id("com.android.application") version '
+                   b'"8.1.0"\n    id("com.android.application") version "8.5.0"\n}\n')
+        profile = inspect_project.inspect(self.root)
+        entry = profile["environment"]["androidGradlePlugin"]
+        self.assertEqual((entry["status"], entry["reason"], entry["value"]),
+                         ("unknown", "ambiguous", ""))
+        self.assertEqual(sorted({e["line"] for e in entry["evidence"]}), [2, 3])
 
     def test_plugin_forms(self):
         found, findings = self.build(

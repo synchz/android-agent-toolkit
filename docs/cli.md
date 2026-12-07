@@ -73,8 +73,23 @@ a JVM or a project script, starts no process, reads no environment variable,
 opens no network connection and writes no file. Build scripts are not
 evaluated; only literal constructs are read, and anything else is reported as
 unknown or as a finding. A project whose build logic lives in plugins is
-reported as `partial` rather than guessed.
+reported as `partial` rather than guessed, with the support reason
+`convention-plugin`. The same status is given, with its own reason, when a
+module type cannot be resolved from an unresolved alias, a plugin id that is
+not a literal or conflicting Android plugins (`module-type-unknown`), when a
+limit cut a search (`discovery-limit-reached`) and when a directory could not
+be listed (`discovery-incomplete`). An ordinary absence, such as a module with
+no test source set, does not change the status.
 
+- Files are read through a directory descriptor opened on the root: each path
+  component is opened without following links, relative to the descriptor of
+  its parent, so a directory replaced by a link while the command runs is not
+  followed outside the root. A platform without this support gets exit 3
+  instead of a weaker read. A search is bounded by a limit on the names read
+  from each directory and in total (20000), and a directory over the limit
+  contributes nothing. A directory or file that cannot be read gives an
+  `unknown` observation with the reason `unreadable` and a finding, never
+  `not-detected`.
 - `--format json` (the default is `text`) prints one document: sorted keys,
   two-space indent, ASCII only, one final line break and nothing else on
   stdout. Its shape is the project profile of [schemas.md](schemas.md).
