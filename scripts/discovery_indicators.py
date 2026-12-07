@@ -197,11 +197,13 @@ def _sources(ctx, directory, other_dirs):
     if kind == "link":
         ctx.note_link(src)
         return [], "symbolic-link"
+    if kind == "unreadable":
+        return [], "unreadable"
     if kind != "dir":
         return [], ""
     exclude = [d for d in other_dirs if d and d != directory]
     files = ctx.walk(src, exclude=exclude)
-    return list(files), "limit-reached" if files.limited else ""
+    return list(files), files.problem
 
 
 def _absence_reason(module, build_script):
@@ -239,12 +241,13 @@ def discover_indicators(ctx, module, other_dirs, catalog, build_script):
         found += _build_script_matches(ctx, module["buildFile"]["value"], catalog)
         found += _plugin_matches(build_script["plugins"])
     directory = module["directory"]
-    if directory and ctx.kind(directory) == "dir":
+    directory_kind = ctx.kind(directory) if directory else None
+    if directory_kind == "dir":
         files, incomplete = _sources(ctx, directory, other_dirs)
         found += _source_matches(ctx, files)
         reason = reason or incomplete
     elif not reason:
-        reason = "module-directory-missing"
+        reason = "unreadable" if directory_kind == "unreadable" else "module-directory-missing"
     grouped = {category: {} for category in CATEGORIES}
     for indicator, proof in found:
         grouped[CATEGORY_OF[indicator]].setdefault(indicator, []).append(proof)

@@ -69,21 +69,25 @@ def _source_sets_lines(ctx, module):
 
 
 def _item(ctx, directory, name, kind):
-    """(item, limited) for one test source set directory."""
+    """(item, reason) for one test source set directory; reason is the unknown
+    reason when its walk was incomplete, else ""."""
     files = ctx.walk(directory)
     kotlin = sum(1 for path in files if path.endswith(".kt"))
     java = sum(1 for path in files if path.endswith(".java"))
     item = {"name": name, "kind": kind, "directory": directory, "kotlinFiles": kotlin,
             "javaFiles": java, "evidence": [core.evidence(directory, 0, RULE)]}
-    return item, files.limited
+    return item, files.problem
 
 
 def discover_test_source_sets(ctx, module):
     """The `testSourceSets` object of one module from discover_settings."""
     directory = module["directory"]
-    if not directory or ctx.kind(directory) != "dir":
+    directory_kind = ctx.kind(directory) if directory else None
+    if directory_kind != "dir":
         build_file = module["buildFile"]
         reason = build_file["reason"] if build_file["status"] == "unknown" else ""
+        if directory_kind == "unreadable":
+            reason = "unreadable"
         return _result("unknown", reason or "module-directory-missing")
     custom, unread = _source_sets_lines(ctx, module)
     src = core.join(directory, "src")
@@ -91,12 +95,17 @@ def discover_test_source_sets(ctx, module):
     if kind == "link":
         ctx.note_link(src)
         return _result("unknown", "symbolic-link")
+    if kind == "unreadable":
+        return _result("unknown", "unreadable")
     if kind != "dir":
         if custom:
             return _result("unknown", "custom-source-sets")
         return _result("not-detected", "no-source-directory")
-    items, limited, linked = [], False, False
-    for name, entry_kind in ctx.entries(src):
+    items, problem, linked = [], "", False
+    listing = ctx.entries(src)
+    if listing.truncated or listing.incomplete:
+        problem = "limit-reached" if listing.truncated else "unreadable"
+    for name, entry_kind in listing:
         found = kind_of(name)
         if found is None:
             continue
@@ -109,13 +118,13 @@ def discover_test_source_sets(ctx, module):
             continue
         if len(items) == core.MAX_ITEMS:
             ctx.note_limit(src, "The test source set list was cut at its limit.")
-            limited = True
+            problem = "limit-reached"
             break
         item, cut = _item(ctx, path, name, found)
         items.append(item)
-        limited = limited or cut
-    if limited:
-        return _result("unknown", "limit-reached")
+        problem = problem if problem == "limit-reached" else cut or problem
+    if problem:
+        return _result("unknown", problem)
     if items:
         return _result("detected", items=sorted(items, key=lambda item: item["name"]))
     if custom:

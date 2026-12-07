@@ -107,9 +107,12 @@ def discover_sources(ctx, module, other_dirs, plugins):
     module's `buildScript.plugins` list and may be empty.
     """
     directory = module["directory"]
-    if not directory or ctx.kind(directory) != "dir":
+    directory_kind = ctx.kind(directory) if directory else None
+    if directory_kind != "dir":
         build_file = module["buildFile"]
         reason = build_file["reason"] if build_file["status"] == "unknown" else ""
+        if directory_kind == "unreadable":
+            reason = "unreadable"
         return _all_unknown(reason or "module-directory-missing")
     proof, unread = _build_file_compose(ctx, module)
     proof += _plugin_compose(plugins)
@@ -119,6 +122,8 @@ def discover_sources(ctx, module, other_dirs, plugins):
         if kind == "link":
             ctx.note_link(src)
             count = core.count_observation("unknown", reason="symbolic-link")
+        elif kind == "unreadable":
+            count = core.count_observation("unknown", reason="unreadable")
         else:
             count = core.count_observation("not-detected", reason="no-source-directory")
         return {"kotlin": count, "java": count, "compose": _compose(proof, unread),
@@ -133,13 +138,13 @@ def discover_sources(ctx, module, other_dirs, plugins):
     result = {}
     for name, rule, absent in COUNTS:
         paths = grouped[name]
-        if files.limited:
-            result[name] = core.count_observation("unknown", reason="limit-reached")
+        if files.problem:
+            result[name] = core.count_observation("unknown", reason=files.problem)
         elif paths:
             result[name] = core.count_observation(
                 "detected", len(paths), evidence=[core.evidence(p, 0, rule) for p in paths])
         else:
             result[name] = core.count_observation("not-detected", reason=absent)
     proof += _import_compose(ctx, grouped["kotlin"])
-    result["compose"] = _compose(proof, unread or ("limit-reached" if files.limited else ""))
+    result["compose"] = _compose(proof, unread or files.problem)
     return {key: result[key] for key in ("kotlin", "java", "compose", "xmlLayouts")}

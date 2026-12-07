@@ -10,6 +10,8 @@ temporary directories at run time. No process is started, no build script is
 evaluated and nothing is fetched. Standard library only.
 """
 
+import errno
+import os
 import shutil
 import sys
 import unittest
@@ -24,7 +26,7 @@ import discovery_modules  # noqa: E402
 import discovery_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    FIXTURE_NAMES, FILESYSTEM_ERRORS, TempRootCase, failing, discovery_sources as audited_sources, file_open_calls,
     materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
@@ -239,6 +241,48 @@ class SourcesRuntimeCase(TempRootCase):
                          count(["app/src/inner/src/main/kotlin/B.kt"], "kotlin-source"))
         self.assertEqual(found["java"],
                          count(["app/src/inner/src/main/java/C.java"], "java-source"))
+
+    def test_unlistable_source_directory_gives_unknown_counts_and_compose(self):
+        self.write("app/src/main/kotlin/A.kt", b"import androidx.compose.ui.Modifier\n")
+        self.write("app/src/main/res/layout/a.xml")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found = discovery_sources.discover_sources(ctx, self.module(), [], [])
+                self.assertEqual(profile_fragment_failures("sources", found), set())
+                for name in ("kotlin", "java", "xmlLayouts"):
+                    self.assertEqual(found[name]["status"], "unknown")
+                    self.assertEqual(found[name]["reason"], "unreadable")
+                self.assertEqual(found["compose"]["status"], "unknown")
+                self.assertEqual(found["compose"]["reason"], "unreadable")
+                self.assertIn(("unreadable-directory", "warning", "app/src", 0),
+                              self.codes(ctx))
+
+    def test_unlistable_source_directory_keeps_compose_found_in_the_build_script(self):
+        self.write("app/build.gradle.kts", b"android { buildFeatures { compose = true } }\n")
+        self.write("app/src/main/kotlin/A.kt")
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "scandir", failing(PermissionError(errno.EACCES, "x"))):
+            found = discovery_sources.discover_sources(
+                ctx, self.module(build_file="app/build.gradle.kts"), [], [])
+        self.assertEqual(found["compose"]["status"], "detected")
+        self.assertEqual(found["kotlin"]["reason"], "unreadable")
+
+    def test_module_directory_that_cannot_be_examined_gives_unknown_sources(self):
+        self.write("app/src/main/kotlin/A.kt")
+        real = os.stat
+
+        def stat(name, *args, **kwargs):
+            if name == "app":
+                raise PermissionError(errno.EACCES, "denied")
+            return real(name, *args, **kwargs)
+
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "stat", stat):
+            found = discovery_sources.discover_sources(ctx, self.module(), [], [])
+        self.assertEqual(found["kotlin"]["reason"], "unreadable")
+        self.assertEqual(found["compose"]["reason"], "unreadable")
 
     def test_layout_directories(self):
         for rel in ("main/res/layout/a.xml", "main/res/layout-land/b.xml",

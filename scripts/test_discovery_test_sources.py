@@ -10,6 +10,8 @@ temporary directories at run time. No process is started, no build script is
 evaluated and nothing is fetched. Standard library only.
 """
 
+import errno
+import os
 import shutil
 import sys
 import unittest
@@ -23,7 +25,7 @@ import discovery_modules  # noqa: E402
 import discovery_test_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    FIXTURE_NAMES, FILESYSTEM_ERRORS, TempRootCase, failing, discovery_sources as audited_sources, file_open_calls,
     materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
@@ -192,6 +194,37 @@ class TestSourcesRuntimeCase(TempRootCase):
         found = discovery_test_sources.discover_test_source_sets(ctx, module or self.module())
         self.assertEqual(profile_fragment_failures("testSourceSets", found), set())
         return found, ctx
+
+    def test_unlistable_source_directory_gives_unknown_test_source_sets(self):
+        self.write("app/src/test/kotlin/A.kt")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found = discovery_test_sources.discover_test_source_sets(
+                        ctx, self.module())
+                self.assertEqual(profile_fragment_failures("testSourceSets", found), set())
+                self.assertEqual((found["status"], found["reason"], found["items"]),
+                                 ("unknown", "unreadable", []))
+                self.assertIn(("unreadable-directory", "warning", "app/src", 0),
+                              [(f["code"], f["severity"], f["path"], f["line"])
+                               for f in ctx.findings])
+
+    def test_unlistable_test_directory_gives_unknown_test_source_sets(self):
+        self.write("app/src/test/kotlin/A.kt")
+        real = os.scandir
+        calls = []
+
+        def scandir(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise PermissionError(errno.EACCES, "denied")
+            return real(*args, **kwargs)
+
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "scandir", scandir):
+            found = discovery_test_sources.discover_test_source_sets(ctx, self.module())
+        self.assertEqual((found["status"], found["reason"]), ("unknown", "unreadable"))
 
     def test_variants_and_fixtures_are_classified_and_sorted(self):
         for rel in ("testFixtures/kotlin/F.kt", "androidTestDebug/java/D.java",

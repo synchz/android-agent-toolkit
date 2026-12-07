@@ -10,6 +10,8 @@ written to temporary directories at run time. No process is started, no
 build script is evaluated and nothing is fetched. Standard library only.
 """
 
+import errno
+import os
 import shutil
 import sys
 import unittest
@@ -448,6 +450,22 @@ class SettingsRuntimeCase(TempRootCase):
         self.assertEqual(modules[":"]["buildFile"]["reason"], "ambiguous")
         self.assertIn(("conflicting-build-files", "warning", ".", 0), findings)
         self.assertIn(("symbolic-link-skipped", "info", "lib", 0), findings)
+
+    def test_module_directory_that_cannot_be_examined_is_unknown_not_missing(self):
+        self.write("app/build.gradle.kts")
+        real = os.stat
+
+        def stat(name, *args, **kwargs):
+            if name == "app":
+                raise PermissionError(errno.EACCES, "denied")
+            return real(name, *args, **kwargs)
+
+        with mock.patch.object(core.os, "stat", stat):
+            _, modules, found, _ = self.run_settings('include(":app")\n')
+        self.assertEqual(modules[":app"]["buildFile"],
+                         core.observation("unknown", reason="unreadable"))
+        self.assertIn(("unreadable-path", "warning", "app", 0), found)
+        self.assertNotIn("module-directory-missing", [item[0] for item in found])
 
     def test_build_scripts_are_never_opened(self):
         self.write("app/build.gradle.kts", b"error(\"must not be read\")\n")

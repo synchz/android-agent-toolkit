@@ -16,6 +16,7 @@ Standard library only.
 """
 
 import ast
+import errno
 import os
 import shutil
 import sys
@@ -152,6 +153,16 @@ def file_open_calls(opened):
     than a directory: directories are opened to reach a file, never read."""
     return [call for call in opened.call_args_list
             if not call.args[1] & getattr(os, "O_DIRECTORY", 0)]
+
+
+FILESYSTEM_ERRORS = (PermissionError(errno.EACCES, "denied"), OSError(errno.EIO, "failed"))
+
+
+def failing(error):
+    """A function that raises error whatever it is given."""
+    def fail(*args, **kwargs):
+        raise error
+    return fail
 
 
 def discovery_sources():
@@ -460,6 +471,98 @@ class WalkCase(TempRootCase):
         self.assertEqual(found, ["a/1.kt", "a/b/2.kt"])
         self.assertTrue(found.limited)
         self.assertEqual(core.MAX_DEPTH, 12)
+
+
+class UnreadableCase(TempRootCase):
+    """A directory or path that cannot be examined is not an absent one."""
+
+    def test_kind_reports_an_unexaminable_path_as_unreadable_with_a_finding(self):
+        self.write("app/A.kt")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "stat", failing(error)):
+                    self.assertEqual(ctx.kind("app"), "unreadable")
+                self.assertEqual(self.codes(ctx), [("unreadable-path", "warning", "app", 0)])
+
+    def test_kind_of_an_absent_path_is_still_none_without_a_finding(self):
+        ctx = core.Context(self.root)
+        self.assertIsNone(ctx.kind("nothing"))
+        self.assertEqual(ctx.findings, [])
+
+    def test_entries_of_a_directory_that_cannot_be_listed_are_incomplete(self):
+        self.write("app/A.kt")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found = ctx.entries("app")
+                self.assertEqual(list(found), [])
+                self.assertTrue(found.incomplete)
+                self.assertEqual(self.codes(ctx),
+                                 [("unreadable-directory", "warning", "app", 0)])
+
+    def test_entries_distinguishes_empty_and_absent_directories_from_unreadable_ones(self):
+        (self.root / "empty").mkdir()
+        ctx = core.Context(self.root)
+        for name in ("empty", "absent"):
+            found = ctx.entries(name)
+            self.assertEqual((list(found), found.incomplete, found.truncated), ([], False, False))
+        self.assertEqual(ctx.findings, [])
+
+    def test_walk_is_incomplete_when_a_nested_directory_cannot_be_listed(self):
+        self.write("src/a/A.kt")
+        self.write("src/b/B.kt")
+        real = os.scandir
+        calls = []
+
+        def scandir(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise PermissionError(errno.EACCES, "denied")
+            return real(*args, **kwargs)
+
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "scandir", scandir):
+            found = ctx.walk("src")
+        self.assertTrue(found.incomplete)
+        self.assertFalse(found.limited)
+        self.assertEqual(found.problem, "unreadable")
+        self.assertEqual(len(self.codes(ctx)), 1)
+        self.assertEqual(self.codes(ctx)[0][:2], ("unreadable-directory", "warning"))
+
+    def test_gradle_root_is_unknown_when_the_nested_search_cannot_list_the_root(self):
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                ctx = core.Context(self.root)
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found = discovery_workspace.discover_workspace(ctx)
+                self.assertEqual(found["gradleRoot"]["status"], "unknown")
+                self.assertEqual(found["gradleRoot"]["reason"], "unreadable")
+                self.assertNotIn("no-gradle-project", [f["code"] for f in ctx.findings])
+                self.assertIn("unreadable-directory", [f["code"] for f in ctx.findings])
+
+    def test_wrapper_and_build_src_are_unknown_when_they_cannot_be_examined(self):
+        self.write("settings.gradle.kts")
+        ctx = core.Context(self.root)
+        real_stat, real_open = os.stat, os.open
+
+        def stat(name, *args, **kwargs):
+            if name == "buildSrc":
+                raise PermissionError(errno.EACCES, "denied")
+            return real_stat(name, *args, **kwargs)
+
+        def opener(name, *args, **kwargs):
+            if name == "gradle":
+                raise PermissionError(errno.EACCES, "denied")
+            return real_open(name, *args, **kwargs)
+
+        with mock.patch.object(core.os, "stat", stat), mock.patch.object(core.os, "open", opener):
+            found = discovery_workspace.discover_workspace(ctx)
+        self.assertEqual(found["wrapper"]["status"], "unknown")
+        self.assertEqual(found["wrapper"]["reason"], "unreadable")
+        self.assertEqual(found["buildSrc"]["status"], "unknown")
+        self.assertEqual(found["buildSrc"]["reason"], "unreadable")
 
 
 class SwapHook:

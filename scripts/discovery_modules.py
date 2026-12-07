@@ -236,6 +236,8 @@ def _build_file(ctx, directory, explicit, missing_at):
     if kind == "link":
         ctx.note_link(directory)
         return core.observation("unknown", reason="symbolic-link")
+    if kind == "unreadable":
+        return core.observation("unknown", reason="unreadable")
     if kind != "dir":
         if explicit and missing_at:
             ctx.add_finding("module-directory-missing", "warning", missing_at[0],

@@ -24,7 +24,7 @@ import discovery_indicators  # noqa: E402
 import discovery_modules  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    FIXTURE_NAMES, FILESYSTEM_ERRORS, TempRootCase, failing, discovery_sources as audited_sources, file_open_calls,
     materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
@@ -430,6 +430,16 @@ class IndicatorsRuntimeCase(TempRootCase):
         self.assertEqual(found, NONE)
         self.assertIn(("file-too-large", "warning", "app/src/main/kotlin/Big.kt", 0),
                       self.codes(ctx))
+
+    def test_unlistable_source_directory_gives_unknown_for_unmatched_categories(self):
+        self.write("app/src/main/kotlin/A.kt", b"import okhttp3.OkHttpClient\n")
+        for error in FILESYSTEM_ERRORS:
+            with self.subTest(error=error):
+                with mock.patch.object(core.os, "scandir", failing(error)):
+                    found, _, ctx = self.indicators(self.PLUGINS)
+                self.assertEqual(found, row(unknown("unreadable"), unknown("unreadable"),
+                                            unknown("unreadable")))
+                self.assertIn("unreadable-directory", [f["code"] for f in ctx.findings])
 
     def test_walk_limit_gives_unknown_for_unmatched_categories(self):
         self.write("app/src/main/kotlin/A.kt", b"import okhttp3.OkHttpClient\n")
