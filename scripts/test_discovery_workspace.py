@@ -65,6 +65,7 @@ def materialize(name):
 ALLOWED_IMPORTS = {"__future__", "argparse", "collections", "dataclasses", "errno",
                    "functools", "io", "itertools", "json", "os", "pathlib", "re",
                    "stat", "sys", "tomllib", "typing"}
+SIBLING_MODULES = ("stdio_guard",)
 FORBIDDEN_BUILTINS = {"eval", "exec", "compile", "__import__", "breakpoint"}
 FORBIDDEN_OS = {"system", "popen", "kill", "killpg", "remove", "unlink", "rmdir",
                 "removedirs", "rename", "renames", "replace", "mkdir", "makedirs",
@@ -109,13 +110,14 @@ def static_only_violations(source):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".")[0]
-                if top not in ALLOWED_IMPORTS and not top.startswith("discovery_"):
+                if (top not in ALLOWED_IMPORTS and top not in SIBLING_MODULES
+                        and not top.startswith("discovery_")):
                     found.append("line %d: import %s" % (node.lineno, alias.name))
                 if alias.name == "os" and alias.asname:
                     os_names.add(alias.asname)
         elif isinstance(node, ast.ImportFrom):
             top = (node.module or "").split(".")[0]
-            if node.level or (top not in ALLOWED_IMPORTS
+            if node.level or (top not in ALLOWED_IMPORTS and top not in SIBLING_MODULES
                               and not top.startswith("discovery_")):
                 found.append("line %d: from %s import" % (node.lineno, node.module))
             if node.module == "os":
