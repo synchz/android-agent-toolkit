@@ -6,7 +6,8 @@ directory, each with its kind and its Kotlin and Java file counts.
 
 `testFixtures` is a fixtures set; `androidTest` and `androidTest<Variant>` are
 instrumented sets; `test` and `test<Variant>` are unit test sets. Any other
-directory is not a test source set. A `sourceSets` word in the comment-stripped
+directory is not a test source set. The directories of other modules are
+not counted. A `sourceSets` word in the comment-stripped
 build script raises a `custom-source-sets` warning, because the build may
 declare test sources elsewhere; with no standard directory the status is then
 unknown, never a guess. Files are only listed and counted; none is parsed.
@@ -68,10 +69,10 @@ def _source_sets_lines(ctx, module):
     return lines, ""
 
 
-def _item(ctx, directory, name, kind):
+def _item(ctx, directory, name, kind, exclude):
     """(item, reason) for one test source set directory; reason is the unknown
     reason when its walk was incomplete, else ""."""
-    files = ctx.walk(directory)
+    files = ctx.walk(directory, exclude=exclude)
     kotlin = sum(1 for path in files if path.endswith(".kt"))
     java = sum(1 for path in files if path.endswith(".java"))
     item = {"name": name, "kind": kind, "directory": directory, "kotlinFiles": kotlin,
@@ -79,9 +80,14 @@ def _item(ctx, directory, name, kind):
     return item, files.problem
 
 
-def discover_test_source_sets(ctx, module):
-    """The `testSourceSets` object of one module from discover_settings."""
+def discover_test_source_sets(ctx, module, other_dirs=()):
+    """The `testSourceSets` object of one module from discover_settings.
+
+    other_dirs holds the directories of every other module; a walk does not
+    enter them, so a module nested below a test source set is counted once.
+    """
     directory = module["directory"]
+    exclude = [d for d in other_dirs if d and d != directory]
     directory_kind = ctx.kind(directory) if directory else None
     if directory_kind != "dir":
         build_file = module["buildFile"]
@@ -120,7 +126,7 @@ def discover_test_source_sets(ctx, module):
             ctx.note_limit(src, "The test source set list was cut at its limit.")
             problem = "limit-reached"
             break
-        item, cut = _item(ctx, path, name, found)
+        item, cut = _item(ctx, path, name, found, exclude)
         items.append(item)
         problem = problem if problem == "limit-reached" else cut or problem
     if problem:

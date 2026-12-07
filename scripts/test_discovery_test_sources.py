@@ -226,6 +226,18 @@ class TestSourcesRuntimeCase(TempRootCase):
             found = discovery_test_sources.discover_test_source_sets(ctx, self.module())
         self.assertEqual((found["status"], found["reason"]), ("unknown", "unreadable"))
 
+    def test_nested_module_directories_are_not_counted_in_the_outer_module(self):
+        self.write("app/src/test/kotlin/A.kt")
+        self.write("app/src/test/nested/src/test/kotlin/B.kt")
+        self.write("app/src/test/nested/src/test/java/C.java")
+        ctx = core.Context(self.root)
+        outer = discovery_test_sources.discover_test_source_sets(
+            ctx, self.module(), ["app/src/test/nested", "", "."])
+        self.assertEqual([(i["kotlinFiles"], i["javaFiles"]) for i in outer["items"]], [(1, 0)])
+        inner = discovery_test_sources.discover_test_source_sets(
+            ctx, self.module("app/src/test/nested"), ["app"])
+        self.assertEqual([(i["kotlinFiles"], i["javaFiles"]) for i in inner["items"]], [(1, 1)])
+
     def test_variants_and_fixtures_are_classified_and_sorted(self):
         for rel in ("testFixtures/kotlin/F.kt", "androidTestDebug/java/D.java",
                     "androidTest/kotlin/A.kt", "androidTest/kotlin/B.kt", "testRelease/R.kt",

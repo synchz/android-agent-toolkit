@@ -414,6 +414,48 @@ class NoExecutionCase(FixtureTestCase):
         self.assertEqual((tree_state(root), tree_state(outside)), (before, mine))
 
 
+class NestedModuleOwnershipCase(unittest.TestCase):
+    """A file below a nested module belongs to that module only."""
+
+    def setUp(self):
+        base = Path(tempfile.mkdtemp(prefix="aat-nested-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        self.root = base
+        files = {
+            "settings.gradle.kts": 'include(":app", ":other")\n'
+                                   'project(":other").projectDir = file("app/src/test/nested")\n',
+            "app/build.gradle.kts": 'plugins { id("com.android.library") }\n',
+            "app/src/main/kotlin/M.kt": "package m\n",
+            "app/src/test/kotlin/A.kt": "package a\n",
+            "app/src/test/nested/build.gradle.kts": 'plugins { id("com.android.library") }\n',
+            "app/src/test/nested/src/main/kotlin/N.kt":
+                "import androidx.compose.ui.Modifier\nimport okhttp3.OkHttpClient\n",
+            "app/src/test/nested/src/test/kotlin/B.kt": "package b\n",
+        }
+        for rel, text in files.items():
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        profile = inspect_project.inspect(self.root)
+        self.modules = {m["path"]: m for m in profile["modules"]}
+
+    def test_test_source_files_of_a_nested_module_are_not_counted_in_the_outer_one(self):
+        outer = self.modules[":app"]["testSourceSets"]["items"]
+        inner = self.modules[":other"]["testSourceSets"]["items"]
+        self.assertEqual([(i["name"], i["kotlinFiles"]) for i in outer], [("test", 1)])
+        self.assertEqual([(i["name"], i["kotlinFiles"]) for i in inner], [("test", 1)])
+
+    def test_sources_and_indicators_of_a_nested_module_are_not_counted_in_the_outer_one(self):
+        outer, inner = self.modules[":app"], self.modules[":other"]
+        self.assertEqual(outer["sources"]["kotlin"]["fileCount"], 2)
+        self.assertEqual(inner["sources"]["kotlin"]["fileCount"], 2)
+        self.assertEqual(outer["sources"]["compose"]["status"], "not-detected")
+        self.assertEqual(inner["sources"]["compose"]["status"], "detected")
+        self.assertEqual(outer["indicators"]["networking"]["status"], "not-detected")
+        self.assertEqual([i["id"] for i in inner["indicators"]["networking"]["items"]],
+                         ["okhttp"])
+
+
 class UsageCase(FixtureTestCase):
     def assert_refused(self, result, text=None):
         code, out, err = result
