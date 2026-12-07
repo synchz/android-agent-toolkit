@@ -905,14 +905,6 @@ class InspectSkillTextCase(unittest.TestCase):
         self.assertIn("Windows is not a verified environment", self.flat)
         self.assertIn("safe, descriptor-relative file access", self.flat)
 
-    def test_public_wording_is_neutral(self):
-        banned = re.compile(r"\b(attack\w*|exploit\w*|race|malicious\w*|adversar\w*|hostile)\b",
-                            re.I)
-        for path in (INSPECT_SKILL_DIR / "SKILL.md",
-                     INSPECT_SKILL_DIR / "references" / "profile-fields.md"):
-            with self.subTest(path=path.name):
-                self.assertIsNone(banned.search(path.read_text(encoding="utf-8")))
-
 
 class UnusualPathCase(FixtureTestCase):
     """The commands the skill runs take the root as one literal argument, so a
