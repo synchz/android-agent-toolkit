@@ -1,13 +1,8 @@
 # Continuous integration
 
-`.github/workflows/ci.yml` runs the checks below, with one difference: its
-test step does not yet include `scripts.test_discovery_workspace`,
-`scripts.test_discovery_modules`, `scripts.test_discovery_environment`,
-`scripts.test_discovery_build`, `scripts.test_discovery_sources`,
-`scripts.test_discovery_test_sources`,
-`scripts.test_discovery_indicators` and `scripts.test_inspect_project`, so
-CI runs the first six test modules of the suite command. Run all the commands locally
-before opening a pull request. Change this page and the workflow together.
+`.github/workflows/ci.yml` runs the same commands as this page. Run them
+locally before opening a pull request. Change this page and the workflow
+together.
 
 ## Commands
 
