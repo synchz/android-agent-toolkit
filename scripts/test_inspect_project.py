@@ -456,6 +456,64 @@ class NestedModuleOwnershipCase(unittest.TestCase):
                          ["okhttp"])
 
 
+class BrokenOutputCase(FixtureTestCase):
+    """A standard output that cannot be written must still give exit 3."""
+
+    def run_into_a_closed_pipe(self, *command):
+        """(exit code, stderr bytes) of a real process whose standard output
+        is a pipe with no reader, so the final flush fails."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            with tempfile.TemporaryFile() as errors:
+                done = subprocess.run(
+                    [sys.executable] + list(command), stdin=subprocess.DEVNULL,
+                    stdout=writer, stderr=errors, check=False, timeout=120)
+                errors.seek(0)
+                return done.returncode, errors.read()
+        finally:
+            os.close(writer)
+
+    def setUp(self):
+        self.root = materialize("single-kts")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_standalone_command_exits_3_when_standard_output_is_a_closed_pipe(self):
+        for fmt in ("text", "json"):
+            with self.subTest(format=fmt):
+                code, errors = self.run_into_a_closed_pipe(
+                    str(SCRIPTS / "inspect_project.py"), "--root", str(self.root),
+                    "--format", fmt)
+                self.assertEqual(code, 3, errors)
+                self.assertIn(b"inspect_project: internal error (BrokenPipeError)", errors)
+                self.assertNotIn(b"Exception ignored", errors)
+                self.assertNotIn(str(self.root).encode(), errors)
+
+    def test_unified_command_exits_3_when_standard_output_is_a_closed_pipe(self):
+        for fmt in ("text", "json"):
+            with self.subTest(format=fmt):
+                code, errors = self.run_into_a_closed_pipe(
+                    str(SCRIPTS / "aat.py"), "inspect", "--root", str(self.root),
+                    "--format", fmt)
+                self.assertEqual(code, 3, errors)
+                self.assertIn(b"aat: internal error (BrokenPipeError)", errors)
+                self.assertNotIn(b"Exception ignored", errors)
+
+    def test_both_entry_points_share_one_stdout_guard(self):
+        import stdio_guard
+        source = (SCRIPTS / "aat.py").read_text(encoding="utf-8")
+        self.assertNotIn("def _drop_unwritable_stdout", source)
+        self.assertIs(inspect_project.stdio_guard, stdio_guard)
+        self.assertIs(aat._sibling("stdio_guard"), sys.modules["stdio_guard"])
+
+    def test_guard_leaves_a_substituted_stream_alone(self):
+        import stdio_guard
+        stream = io.StringIO()
+        with contextlib.redirect_stdout(stream):
+            stdio_guard.drop_unwritable_stdout()
+        self.assertEqual(stream.getvalue(), "")
+
+
 class UsageCase(FixtureTestCase):
     def assert_refused(self, result, text=None):
         code, out, err = result

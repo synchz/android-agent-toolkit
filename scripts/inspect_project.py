@@ -38,6 +38,7 @@ import discovery_modules  # noqa: E402
 import discovery_sources  # noqa: E402
 import discovery_test_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
+import stdio_guard  # noqa: E402
 
 FORMATS = ("text", "json")
 PROG = "inspect_project"
@@ -185,6 +186,7 @@ def main(argv=None):
     except Exception as exc:  # noqa: BLE001 - the documented failure guard
         # The class name only: the text may hold a path or other private data.
         print("%s: internal error (%s)" % (PROG, exc.__class__.__name__), file=sys.stderr)
+        stdio_guard.drop_unwritable_stdout()
         return 3
 
 
