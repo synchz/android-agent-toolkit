@@ -66,9 +66,19 @@ CATEGORY_OF = {entry[1]: entry[0] for entry in INDICATORS}
 COORDINATE_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 ACCESSOR = re.compile(r"(?<![\w$.])libs\s*\.\s*([A-Za-z0-9_]+(?:\s*\.\s*[A-Za-z0-9_]+)*)")
 NOT_LIBRARIES = ("plugins", "versions", "bundles")
+BASE_CONFIGURATIONS = ("implementation", "api", "compileOnly", "runtimeOnly",
+                       "compileOnlyApi", "annotationProcessor")
+VARIANT_CONFIGURATION = re.compile(
+    r"[a-z][A-Za-z0-9]*(?:Implementation|Api|CompileOnly|RuntimeOnly|AnnotationProcessor)"
+    r"|(?:kapt|ksp)(?:[A-Z][A-Za-z0-9]*)?")
 IMPORT = re.compile(r"^[ \t]*import[ \t]+(?:static[ \t]+)?([A-Za-z_][\w.]*)", re.M)
 ANNOTATION = re.compile(r"^[ \t]*@([A-Za-z_]\w*)\b", re.M)
 SOURCE_SUFFIXES = (".kt", ".java")
+
+
+def _is_configuration(name):
+    """True for the name of a dependency configuration of a build script."""
+    return name in BASE_CONFIGURATIONS or bool(VARIANT_CONFIGURATION.fullmatch(name))
 
 
 def _coordinate_matches(pattern, coordinate):
@@ -123,21 +133,48 @@ def _coordinate(literal):
     return "%s:%s" % (parts[0], parts[1])
 
 
+def _dependency_ranges(stripped):
+    """(open, close) offsets of the `dependencies` blocks that declare the
+    dependencies of the module: blocks inside `buildscript` are build logic."""
+    build_logic = core.find_blocks(stripped, "buildscript")
+    return [(o, c) for o, c in core.find_blocks(stripped, "dependencies")
+            if not any(bo < o < bc for bo, bc in build_logic)]
+
+
+def _declared_by(masked, ranges, start):
+    """True when the code at start is the first argument of a dependency
+    configuration call inside one of the dependency blocks in ranges."""
+    if not any(o < start < c for o, c in ranges):
+        return False
+    before = re.search(r"(?<![\w$.])([A-Za-z_]\w*)\s*\(?\s*$", masked[max(0, start - 200):start])
+    return bool(before) and _is_configuration(before.group(1))
+
+
 def _build_script_matches(ctx, path, catalog):
-    """(indicator id, evidence) pairs of one readable build script."""
+    """(indicator id, evidence) pairs of one readable build script.
+
+    Only a coordinate or accessor that is the first argument of a dependency
+    configuration such as `implementation` inside a `dependencies` block
+    counts; the same text elsewhere (a log line, a variable) is not a
+    declaration.
+    """
     text, _ = ctx.read_text(path, core.MAX_SCRIPT_BYTES)
     if text is None:
         return []
     stripped = core.strip_comments(text)
+    masked = core.mask_strings(stripped)
+    ranges = _dependency_ranges(stripped)
     found = []
     for start, end in core.string_spans(stripped):
+        if not _declared_by(masked, ranges, start):
+            continue
         coordinate = _coordinate(core.string_literal(stripped[start:end]))
         indicator = coordinate and indicator_for_coordinate(coordinate)
         if indicator:
             found.append((indicator, core.evidence(path, core.line_of(stripped, start),
                                                    "dependency-coordinate")))
     libraries = catalog.get("libraries", {}) if isinstance(catalog, dict) else {}
-    for match in ACCESSOR.finditer(core.mask_strings(stripped)):
+    for match in ACCESSOR.finditer(masked):
         segments = re.sub(r"\s+", "", match.group(1)).split(".")
         if segments[0] in NOT_LIBRARIES:
             continue
@@ -153,7 +190,7 @@ def _build_script_matches(ctx, path, catalog):
                             % ".".join(segments))
             continue
         indicator = indicator_for_coordinate(entry["module"])
-        if indicator:
+        if indicator and _declared_by(masked, ranges, match.start()):
             found.append((indicator, core.evidence(path, line, "dependency-catalog-alias")))
     return found
 
@@ -170,12 +207,16 @@ def _plugin_matches(plugins):
 
 
 def _source_matches(ctx, files):
-    found = []
+    """((indicator id, evidence) pairs, reason): the matches of the import and
+    annotation lines of the sources, and the reason of the first source that
+    could not be read."""
+    found, unread = [], ""
     for path in files:
         if not path.endswith(SOURCE_SUFFIXES):
             continue
-        text, _ = ctx.read_text(path, core.MAX_SOURCE_BYTES)
+        text, reason = ctx.read_text(path, core.MAX_SOURCE_BYTES)
         if text is None:
+            unread = unread or reason
             continue
         masked = core.mask_strings(core.strip_comments(text))
         for pattern, lookup, rule in ((IMPORT, indicator_for_import, "source-import"),
@@ -186,7 +227,7 @@ def _source_matches(ctx, files):
                 if indicator:
                     found.append((indicator, core.evidence(
                         path, core.line_of(text, match.start(1)), rule)))
-    return found
+    return found, unread
 
 
 def _sources(ctx, directory, other_dirs):
@@ -244,8 +285,9 @@ def discover_indicators(ctx, module, other_dirs, catalog, build_script):
     directory_kind = ctx.kind(directory) if directory else None
     if directory_kind == "dir":
         files, incomplete = _sources(ctx, directory, other_dirs)
-        found += _source_matches(ctx, files)
-        reason = reason or incomplete
+        matched, unread = _source_matches(ctx, files)
+        found += matched
+        reason = reason or incomplete or unread
     elif not reason:
         reason = "unreadable" if directory_kind == "unreadable" else "module-directory-missing"
     grouped = {category: {} for category in CATEGORIES}

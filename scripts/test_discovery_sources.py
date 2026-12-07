@@ -342,7 +342,7 @@ class SourcesRuntimeCase(TempRootCase):
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             found, ctx = self.sources()
         self.assertEqual(found["kotlin"], count(["app/src/main/kotlin/Big.kt"], "kotlin-source"))
-        self.assertEqual(found["compose"], compose())
+        self.assertEqual(found["compose"], compose(reason="file-too-large", status="unknown"))
         self.assertEqual(file_open_calls(opened), [])
         self.assertEqual(self.codes(ctx), [
             ("file-too-large", "warning", "app/src/main/kotlin/Big.kt", 0)])
@@ -351,9 +351,47 @@ class SourcesRuntimeCase(TempRootCase):
         self.write("app/src/main/kotlin/Bad.kt", b"import androidx.compose.ui.X\n\xff\n")
         found, ctx = self.sources()
         self.assertEqual(found["kotlin"]["fileCount"], 1)
-        self.assertEqual(found["compose"], compose())
+        self.assertEqual(found["compose"], compose(reason="not-utf8", status="unknown"))
         self.assertEqual(self.codes(ctx), [
             ("not-utf8", "warning", "app/src/main/kotlin/Bad.kt", 0)])
+
+    def test_unreadable_source_does_not_hide_compose_found_in_another_file(self):
+        self.write("app/src/main/kotlin/Big.kt", b"x" * (core.MAX_SOURCE_BYTES + 1))
+        self.write("app/src/main/kotlin/A.kt", b"import androidx.compose.ui.Modifier\n")
+        found, _ = self.sources()
+        self.assertEqual(found["compose"],
+                         compose(ev("app/src/main/kotlin/A.kt", 1, "compose-import")))
+
+    def test_unreadable_source_with_other_evidence_still_reports_the_evidence(self):
+        self.write("app/build.gradle.kts", b"android { buildFeatures { compose = true } }\n")
+        self.write("app/src/main/kotlin/Bad.kt", b"\xff\n")
+        found, _ = self.sources(self.module(build_file="app/build.gradle.kts"))
+        self.assertEqual(found["compose"]["status"], "detected")
+
+    def test_compose_import_inside_a_block_comment_is_not_evidence(self):
+        self.write("app/src/main/kotlin/A.kt",
+                   b"/*\nimport androidx.compose.runtime.Composable\n*/\nval x = 1\n")
+        self.write("app/src/main/kotlin/B.kt",
+                   b'val text = """\nimport androidx.compose.ui.Modifier\n"""\n')
+        found, _ = self.sources()
+        self.assertEqual(found["compose"], compose())
+
+    def test_unrelated_compose_variables_are_not_the_build_feature(self):
+        self.write("app/build.gradle.kts", b"val compose = true\n"
+                   b"android {\n    val compose = true\n    compose = true\n"
+                   b"    buildFeatures {\n        val compose = true\n"
+                   b"        viewBinding = true\n    }\n}\n"
+                   b"buildFeatures {\n    compose = true\n}\n"
+                   b"println(\"\"\"\nandroid { buildFeatures { compose = true } }\n\"\"\")\n")
+        found, _ = self.sources(self.module(build_file="app/build.gradle.kts"))
+        self.assertEqual(found["compose"], compose())
+
+    def test_compose_build_feature_is_found_only_inside_android_build_features(self):
+        self.write("app/build.gradle.kts", b"android {\n    buildFeatures {\n"
+                   b"        compose = true\n    }\n}\n")
+        found, _ = self.sources(self.module(build_file="app/build.gradle.kts"))
+        self.assertEqual(found["compose"],
+                         compose(ev("app/build.gradle.kts", 3, "compose-build-feature")))
 
     def test_missing_or_unknown_module_directory(self):
         found, _ = self.sources()
