@@ -13,6 +13,7 @@ is evaluated and nothing is fetched. Standard library only.
 """
 
 import shutil
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -499,9 +500,9 @@ class SupportSummaryCase(unittest.TestCase):
                     det("8.5.2", "supported", plugin_id("build.gradle", 2)),
                     det("2.1.0", "supported", plugin_id("build.gradle", 3)))
 
-    def summary(self, findings=(), settings=None, found=None):
+    def summary(self, findings=(), settings=None, found=None, modules=()):
         result = environment.summarize_support(
-            list(findings), settings or self.INVENTORY, found or self.SUPPORTED)
+            list(findings), settings or self.INVENTORY, found or self.SUPPORTED, modules)
         self.assertEqual(profile_fragment_failures("support", result), set())
         return result
 
@@ -530,6 +531,68 @@ class SupportSummaryCase(unittest.TestCase):
                                finding("convention-plugin", "info", "u", 1)])
         self.assertEqual(result, {"status": "partial",
                                   "reasons": ["composite-build", "kotlin-multiplatform"]})
+
+    @staticmethod
+    def module_of_type(status, reason="", value=""):
+        return {"path": ":app", "buildScript": {"type": core.observation(
+            status, value, reason, [ev("app/build.gradle.kts", 1, "plugin-id")]
+            if status == "detected" else [])}}
+
+    def test_convention_plugin_module_makes_the_profile_partial(self):
+        result = self.summary(
+            [finding("convention-plugin", "info", "app/build.gradle.kts", 1)],
+            modules=[self.module_of_type("unknown", "convention-plugin")])
+        self.assertEqual(result, {"status": "partial", "reasons": ["convention-plugin"]})
+
+    def test_other_unresolvable_module_types_make_the_profile_partial(self):
+        for reason in ("unresolved-alias", "not-literal", "ambiguous"):
+            with self.subTest(reason):
+                result = self.summary(modules=[self.module_of_type("unknown", reason)])
+                self.assertEqual(result, {"status": "partial",
+                                          "reasons": ["module-type-unknown"]})
+
+    def test_ordinary_absences_do_not_make_the_profile_partial(self):
+        for module in (self.module_of_type("detected", value="android-library"),
+                       self.module_of_type("not-detected", "no-type-plugin"),
+                       self.module_of_type("unknown", "file-missing"),
+                       self.module_of_type("unknown", "module-directory-missing")):
+            with self.subTest(module["buildScript"]["type"]["reason"]):
+                self.assertEqual(self.summary(modules=[module]),
+                                 {"status": "supported", "reasons": []})
+
+    def test_a_cut_or_incomplete_search_makes_the_profile_partial(self):
+        result = self.summary([finding("limit-reached", "warning", "app/src", 0)])
+        self.assertEqual(result, {"status": "partial", "reasons": ["discovery-limit-reached"]})
+        for code in ("unreadable-directory", "unreadable-path"):
+            with self.subTest(code):
+                result = self.summary([finding(code, "warning", "app/src", 0)])
+                self.assertEqual(result, {"status": "partial",
+                                          "reasons": ["discovery-incomplete"]})
+
+    def test_convention_plugin_project_with_supported_versions_is_partial_end_to_end(self):
+        import inspect_project
+        base = Path(tempfile.mkdtemp(prefix="aat-support-")).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        files = {
+            "settings.gradle.kts": 'include(":app")\n',
+            "gradle/wrapper/gradle-wrapper.properties": WRAPPER_URL % "8.7",
+            "build.gradle.kts": 'plugins {\n    id("com.android.application") version '
+                                '"8.5.2" apply false\n    id("org.jetbrains.kotlin.android") '
+                                'version "2.0.0" apply false\n}\n',
+            "app/build.gradle.kts": 'plugins {\n    id("my.company.android")\n}\n',
+        }
+        for rel, text in files.items():
+            path = base / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        profile = inspect_project.inspect(base)
+        self.assertEqual(profile["modules"][1]["buildScript"]["type"]["reason"],
+                         "convention-plugin")
+        self.assertEqual(profile["environment"]["gradle"]["support"], "supported")
+        self.assertEqual(profile["environment"]["androidGradlePlugin"]["support"],
+                         "supported")
+        self.assertEqual(profile["support"],
+                         {"status": "partial", "reasons": ["convention-plugin"]})
 
     def test_unknown_module_inventory_makes_it_partial(self):
         self.assertEqual(self.summary(settings=self.UNKNOWN_INVENTORY),

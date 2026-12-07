@@ -520,7 +520,8 @@
   },
   "support": {
     "reasons": [
-      "environment-unknown"
+      "environment-unknown",
+      "module-type-unknown"
     ],
     "status": "partial"
   },

@@ -73,7 +73,13 @@ a JVM or a project script, starts no process, reads no environment variable,
 opens no network connection and writes no file. Build scripts are not
 evaluated; only literal constructs are read, and anything else is reported as
 unknown or as a finding. A project whose build logic lives in plugins is
-reported as `partial` rather than guessed.
+reported as `partial` rather than guessed, with the support reason
+`convention-plugin`. The same status is given, with its own reason, when a
+module type cannot be resolved from an unresolved alias, a plugin id that is
+not a literal or conflicting Android plugins (`module-type-unknown`), when a
+limit cut a search (`discovery-limit-reached`) and when a directory could not
+be listed (`discovery-incomplete`). An ordinary absence, such as a module with
+no test source set, does not change the status.
 
 - `--format json` (the default is `text`) prints one document: sorted keys,
   two-space indent, ASCII only, one final line break and nothing else on

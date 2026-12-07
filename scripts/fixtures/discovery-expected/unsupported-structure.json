@@ -553,7 +553,8 @@
       "dynamic-module-inclusion",
       "environment-unknown",
       "kotlin-multiplatform",
-      "module-inventory-unknown"
+      "module-inventory-unknown",
+      "module-type-unknown"
     ],
     "status": "partial"
   },

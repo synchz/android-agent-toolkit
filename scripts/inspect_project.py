@@ -63,7 +63,8 @@ def inspect(root):
             ctx, module, others)
         declarations += [(p["id"], p["version"], p["evidence"]) for p in script["plugins"]]
     environment = discovery_environment.discover_environment(ctx, workspace, declarations)
-    support = discovery_environment.summarize_support(ctx.findings, settings, environment)
+    support = discovery_environment.summarize_support(
+        ctx.findings, settings, environment, modules)
     return {
         "schemaVersion": core.SCHEMA_VERSION,
         "tool": core.TOOL,

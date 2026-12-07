@@ -1205,6 +1205,7 @@
   },
   "support": {
     "reasons": [
+      "convention-plugin",
       "environment-unverified"
     ],
     "status": "partial"
