@@ -1,9 +1,16 @@
 """Read-only core of static project discovery.
 
-A Context reads one inspected root and nothing outside it. Every path
-component is checked with lstat and a symbolic link is never followed, read
-or descended. Only regular files are read, as strict UTF-8, within a size
-limit. Walks have a depth and an entry limit. Problems become findings.
+A Context reads one inspected root and nothing outside it. The root is opened
+once as a directory descriptor; every path component is opened relative to
+its parent's descriptor with O_NOFOLLOW and O_DIRECTORY, and the last one is
+examined with a no-follow stat on that descriptor, so a symbolic link is never
+followed, read or descended, even if a directory is replaced by a link while
+discovery runs. Without descriptor-relative open, stat and scandir support the
+Context refuses to start. Only regular files are read, as strict UTF-8, within
+a size limit. Walks have a depth limit and an entry limit that bounds the
+names read, not only the names kept. A path or directory that cannot be
+examined is reported as unreadable, never as absent. Problems become
+findings.
 
 The helpers build the evidence, observation and count observation objects of
 schemas/project-profile.v1.schema.json and enforce their status rules.

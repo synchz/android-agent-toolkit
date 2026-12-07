@@ -81,6 +81,15 @@ limit cut a search (`discovery-limit-reached`) and when a directory could not
 be listed (`discovery-incomplete`). An ordinary absence, such as a module with
 no test source set, does not change the status.
 
+- Files are read through a directory descriptor opened on the root: each path
+  component is opened without following links, relative to the descriptor of
+  its parent, so a directory replaced by a link while the command runs is not
+  followed outside the root. A platform without this support gets exit 3
+  instead of a weaker read. A search is bounded by a limit on the names read
+  from each directory and in total (20000), and a directory over the limit
+  contributes nothing. A directory or file that cannot be read gives an
+  `unknown` observation with the reason `unreadable` and a finding, never
+  `not-detected`.
 - `--format json` (the default is `text`) prints one document: sorted keys,
   two-space indent, ASCII only, one final line break and nothing else on
   stdout. Its shape is the project profile of [schemas.md](schemas.md).
