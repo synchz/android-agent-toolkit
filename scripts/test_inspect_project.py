@@ -831,9 +831,8 @@ class InspectSkillTextCase(unittest.TestCase):
 
     def test_allowed_tools_stay_narrow(self):
         value = frontmatter_value(self.text, "allowed-tools")
-        self.assertEqual(
-            value, "Read Glob Grep Bash(python3 -I -B * inspect --root=* --format json)")
-        self.assertNotIn("Bash(*)", value)
+        self.assertEqual(value, "Read Glob Grep")
+        self.assertNotIn("Bash(", value)
         self.assertNotRegex(value, r"(^|\s)Bash(\s|$)")
         for tool in ("Write", "Edit", "WebFetch", "Agent"):
             self.assertNotIn(tool, value)
@@ -859,7 +858,10 @@ class InspectSkillTextCase(unittest.TestCase):
                 self.assertIn(phrase, self.flat)
 
     def test_missing_bash_uses_the_manual_fallback_without_bypassing(self):
-        for phrase in ("is denied, or needs an approval that is not given",
+        for phrase in ("Bash is not pre-approved",
+                       "normal Claude Code permission prompt",
+                       "shows the exact command for the user to approve",
+                       "is denied, or needs an approval that is not given",
                        "use step 3 and say why",
                        "Never bypass or work around a permission prompt"):
             with self.subTest(phrase=phrase):

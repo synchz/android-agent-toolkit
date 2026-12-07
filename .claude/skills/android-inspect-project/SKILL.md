@@ -2,7 +2,7 @@
 name: android-inspect-project
 description: Inspect an existing Android project statically and report its build layout, versions, modules, languages, UI toolkit, indicators, test source sets and version catalog entries, each with the file and line it came from. Use when you need to know how an Android app repository is structured before changing it, or when asked what Gradle setup, modules or libraries a project uses. It reads files only and never runs Gradle, the wrapper or any project script.
 argument-hint: "[project-path]"
-allowed-tools: Read Glob Grep Bash(python3 -I -B * inspect --root=* --format json)
+allowed-tools: Read Glob Grep
 ---
 
 # Inspect an Android project
@@ -83,7 +83,9 @@ python3 -I -B <toolkit>/scripts/aat.py inspect --root=<project> --format json
   redirection, command substitution, `&&`, `;` or second command. If the path
   holds a newline or another control character, do not run the command; use
   step 3 only if the user agrees, else report the path as unsupported.
-- This command is the only Bash command the skill uses. If Bash is not
+- This command is the only Bash command the skill uses. Bash is not
+  pre-approved: the command goes through the normal Claude Code permission
+  prompt, which shows the exact command for the user to approve. If Bash is not
   available, is denied, or needs an approval that is not given, do not try
   another way to run anything: use step 3 and say why.
 - The command reads files under `<project>`. It never runs the project's
