@@ -180,6 +180,13 @@ class TextHelperCase(unittest.TestCase):
             "e = '\"'" + " " * 16,
         ])
 
+    def test_strip_comments_blanks_nested_block_comments_whole(self):
+        text = "a /* x /* y */ include(\":g\") */ b\n/* /* */ */ c\n"
+        result = core.strip_comments(text)
+        self.assertEqual(len(result), len(text))
+        self.assertEqual(result.split(), ["a", "b", "c"])
+        self.assertEqual(core.strip_comments("a /* x /* y */ b"), "a " + " " * 13)
+
     def test_strip_comments_unterminated_forms(self):
         self.assertEqual(core.strip_comments("a /* open\nb"), "a        \n ")
         self.assertEqual(core.strip_comments('a = "open // x\nb // c'), 'a = "open // x\nb     ')
