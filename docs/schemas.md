@@ -110,6 +110,17 @@ an absent field or null. A count observation has `fileCount` in place of
 source sets have `status`, `reason` and `items`, with `items` not empty
 exactly when `detected`.
 
+The profile is checked in two layers. The schema is shape only, written in
+the small subset of JSON Schema that the repository's own checker supports
+(types, required fields, enums and character-class patterns); its `relativePath`
+pattern refuses only a leading slash. JSON Schema 2020-12 could express more
+with `if`, `then` and `else`, but conditional rules would need a checker that
+supports them. The consistency rules are therefore checked separately, in
+`scripts/test_schemas.py`: status, reason, value, count and evidence agree;
+every path, directory and path-valued observation is relative, with `/` as
+separator, with no `..`, `.`, empty or backslash part and no drive letter;
+lists are sorted; and the support summary matches the findings.
+
 Each `evidence` entry has `path`, relative to the inspected root with `/` as
 separator and never a leading slash; `line`, 1-based, or 0 when the evidence
 is the existence of the path; and `rule`, the id of the rule that matched.
