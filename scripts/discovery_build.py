@@ -253,6 +253,7 @@ class _Script:
         self.masked = core.mask_strings(self.text)
         self.index = index
         self.declared = {}
+        self.versions = {}
         self.unresolved = False
         self.not_literal = False
 
@@ -268,10 +269,12 @@ class _Script:
             return
         entry = self.declared.setdefault(plugin_id, {"id": plugin_id, "version": "",
                                                      "applied": False, "evidence": []})
-        if version and not entry["version"]:
-            entry["version"] = version
+        proof = core.evidence(self.path, self.line(offset), rule)
+        if version:
+            self.versions.setdefault(plugin_id, {}).setdefault(version, []).append(proof)
+            entry["version"] = entry["version"] or version
         entry["applied"] = entry["applied"] or applied
-        entry["evidence"].append(core.evidence(self.path, self.line(offset), rule))
+        entry["evidence"].append(proof)
 
     def suffix(self, end):
         """(version, applied, end) of the optional version and apply parts."""
@@ -351,11 +354,27 @@ class _Script:
         found = []
         for plugin_id in sorted(self.declared):
             entry = self.declared[plugin_id]
+            if len(self.versions.get(plugin_id, {})) > 1:
+                entry = dict(entry, version=self.conflict(plugin_id))
             found.append(dict(entry, evidence=_evidence_list(entry["evidence"])))
         if len(found) > core.MAX_ITEMS:
             self.ctx.note_limit(self.path, "More than %d plugins are declared; only the first "
                                 "%d by id are listed." % (core.MAX_ITEMS, core.MAX_ITEMS))
         return found[:core.MAX_ITEMS]
+
+    def conflict(self, plugin_id):
+        """Record that a plugin is declared with different versions: a finding,
+        and one declaration per version on ctx.plugin_version_conflicts for the
+        environment. No version is chosen, so the entry's version is empty."""
+        versions = self.versions[plugin_id]
+        first = min(e["line"] for items in versions.values() for e in items)
+        self.ctx.add_finding("conflicting-plugin-versions", "warning", self.path, first,
+                             "The plugin %s is declared with different versions; none "
+                             "was chosen." % plugin_id)
+        for version in sorted(versions):
+            self.ctx.plugin_version_conflicts.append(
+                (plugin_id, version, _evidence_list(versions[version])))
+        return ""
 
     def android_values(self):
         """{field: [(value or None, offset)]}, or None without an android block."""

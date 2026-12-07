@@ -138,6 +138,7 @@ class Context:
         self.findings = []
         self.files_read = 0
         self.limit_reached = False
+        self.plugin_version_conflicts = []
         self._texts = {}
         self._finding_keys = set()
         self._root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY

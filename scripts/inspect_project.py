@@ -62,6 +62,7 @@ def inspect(root):
         module["testSourceSets"] = discovery_test_sources.discover_test_source_sets(
             ctx, module, others)
         declarations += [(p["id"], p["version"], p["evidence"]) for p in script["plugins"]]
+    declarations += ctx.plugin_version_conflicts
     environment = discovery_environment.discover_environment(ctx, workspace, declarations)
     support = discovery_environment.summarize_support(
         ctx.findings, settings, environment, modules)
