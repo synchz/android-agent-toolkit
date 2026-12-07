@@ -11,10 +11,12 @@ byte for byte with the real output and are never rewritten by a test. No
 build script runs and no process is started. Standard library only.
 """
 
+import ast
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -30,6 +32,9 @@ EXPECTED = SCRIPTS / "fixtures" / "discovery-expected"
 sys.path.insert(0, str(SCRIPTS))
 
 import aat  # noqa: E402
+import discovery_core  # noqa: E402
+import discovery_environment  # noqa: E402
+import discovery_sources  # noqa: E402
 import inspect_project  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
     FIXTURE_NAMES, WRAPPER, materialize, static_only_violations)
@@ -645,6 +650,330 @@ class SchemaCase(FixtureTestCase):
                 self.assertEqual(evaluate(schema_for("profile"), document), set())
                 self.assertEqual(profile_problems(document), set())
                 self.assertEqual(document["tool"], "aat inspect")
+
+
+INSPECT_SKILL_DIR = ROOT / ".claude" / "skills" / "android-inspect-project"
+CODE_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+REASON_ARGUMENT = {"observation": 2, "count_observation": 2, "_entry": 3, "_result": 1,
+                   "_empty_catalog": 1, "_all_fields": 1, "_all_unknown": 0}
+FINDING_SEVERITY = {"unsupported": "unsupported", "note_unreadable": "warning"}
+
+
+def _text(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+            and CODE_SHAPE.fullmatch(node.value):
+        return node.value
+    return None
+
+
+def discovery_codes():
+    """(reasons, findings, support reasons) read from the discovery modules.
+
+    findings maps a finding code to its set of severities. The codes are the
+    string literals at the call sites that create a reason, a finding or a
+    support reason; the shared tables are read from the modules.
+    """
+    reasons, findings, support = set(), {}, set()
+    for path in sorted(SCRIPTS.glob("discovery_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "reason" \
+                            and _text(value):
+                        reasons.add(_text(value))
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else \
+                getattr(node.func, "id", None)
+            for keyword in node.keywords:
+                if keyword.arg == "reason" and _text(keyword.value):
+                    reasons.add(_text(keyword.value))
+            at = REASON_ARGUMENT.get(name)
+            if at is not None and len(node.args) > at and _text(node.args[at]):
+                reasons.add(_text(node.args[at]))
+            if name == "add_finding" and len(node.args) > 1:
+                code, severity = _text(node.args[0]), _text(node.args[1])
+                if code and severity:
+                    findings.setdefault(code, set()).add(severity)
+            elif name in FINDING_SEVERITY:
+                position = 1 if name == "note_unreadable" else 0
+                if len(node.args) > position and _text(node.args[position]):
+                    findings.setdefault(_text(node.args[position]), set()).add(
+                        FINDING_SEVERITY[name])
+            elif name == "add" and path.name == "discovery_environment.py" \
+                    and node.args and _text(node.args[0]):
+                support.add(_text(node.args[0]))
+    for reason, (code, severity, _) in discovery_core.READ_FINDINGS.items():
+        reasons.add(reason)
+        findings.setdefault(code, set()).add(severity)
+    reasons.update(item[2] for item in discovery_sources.COUNTS)
+    support.update(discovery_environment.WORKSPACE_CODES)
+    support.update(discovery_environment.ENVIRONMENT_REASONS.values())
+    support.update(code for code, severities in findings.items() if "unsupported" in severities)
+    return reasons, findings, support
+
+
+def reference_tables(text):
+    """{heading: {code: row cells}} for the tables of the reference file whose
+    first cell is a single backticked code."""
+    tables, heading = {}, None
+    for line in text.splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            continue
+        match = re.match(r"\| `([a-z0-9-]+)` \|(.*)\|\s*$", line)
+        if heading and match:
+            cells = [c.strip() for c in match.group(2).split("|")]
+            tables.setdefault(heading, {})[match.group(1)] = cells
+    return tables
+
+
+class InspectReferenceCase(unittest.TestCase):
+    """The skill's reference file lists every code the discovery code can
+    produce, and nothing else, so it cannot drift from the inspector."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (INSPECT_SKILL_DIR / "references" / "profile-fields.md").read_text(
+            encoding="utf-8")
+        cls.tables = reference_tables(cls.text)
+        cls.flat = " ".join(cls.text.split())
+        cls.reasons, cls.findings, cls.support = discovery_codes()
+
+    def test_the_extraction_finds_the_known_codes(self):
+        self.assertTrue({"conditional-include", "no-test-source-set", "parse-error",
+                         "not-utf8", "no-layout-resource"} <= self.reasons)
+        self.assertTrue({"conflicting-plugin-versions", "unreadable-path",
+                         "conditional-module-inclusion", "limit-reached",
+                         "symbolic-link-skipped"} <= set(self.findings))
+        self.assertTrue({"convention-plugin", "module-type-unknown", "discovery-incomplete",
+                         "discovery-limit-reached", "module-inventory-unknown",
+                         "environment-unknown", "kotlin-multiplatform"} <= self.support)
+
+    def test_every_reason_code_is_listed_and_no_other(self):
+        self.assertEqual(set(self.tables["Reason codes"]), self.reasons)
+
+    def test_every_finding_code_is_listed_with_its_severity_and_no_other(self):
+        listed = self.tables["Finding codes"]
+        self.assertEqual(set(listed), set(self.findings))
+        for code, severities in self.findings.items():
+            with self.subTest(code=code):
+                self.assertEqual({listed[code][0]}, severities)
+
+    def test_every_support_reason_is_listed_and_no_other(self):
+        listed = set(self.tables["Support reasons"])
+        by_finding = {code for code, severities in self.findings.items()
+                      if "unsupported" in severities} - set(
+                          discovery_environment.WORKSPACE_CODES)
+        self.assertEqual(listed - self.support, set())
+        self.assertEqual(self.support - listed - by_finding, set())
+        self.assertIn("Every finding with severity `unsupported`", self.flat)
+
+    def test_a_reason_status_matches_the_table(self):
+        for code, cells in self.tables["Reason codes"].items():
+            with self.subTest(code=code):
+                self.assertIn(cells[0], ("unknown", "not-detected"))
+
+    def test_unrecognised_codes_are_reported_as_they_are(self):
+        self.assertTrue("reported as it is" in self.flat)
+        self.assertTrue("never dropped, renamed or reworded" in self.flat)
+
+    def test_the_support_thresholds_match_the_table(self):
+        names = {"gradle": "| Gradle |", "androidGradlePlugin": "| Android Gradle Plugin |",
+                 "kotlin": "| Kotlin |"}
+        for entry, ((low_major, low_minor), (high_major, high_minor)) in \
+                discovery_environment.SUPPORT_TABLE.items():
+            with self.subTest(entry=entry):
+                row = next(line for line in self.text.splitlines()
+                           if line.startswith(names[entry]))
+                self.assertIn("%d.%d up to below %d.%d" % (
+                    low_major, low_minor, high_major, high_minor), row)
+                self.assertIn("below %d.%d" % (low_major, low_minor), row)
+                self.assertIn("%d.%d and newer" % (high_major, high_minor), row)
+
+    def test_the_limits_match_the_code(self):
+        core = discovery_core
+        for phrase in ("at most %d directory levels and %d names" % (
+                           core.MAX_DEPTH, core.MAX_WALK_ENTRIES),
+                       "scripts up to %d MiB" % (core.MAX_SCRIPT_BYTES // 1048576),
+                       "sources up to %d KiB" % (core.MAX_SOURCE_BYTES // 1024),
+                       "at most %d items" % core.MAX_ITEMS):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(phrase in self.flat)
+
+    def test_the_support_algorithm_names_every_coverage_reason(self):
+        section = self.text.split("## Support status", 1)[1].split("## Support reasons", 1)[0]
+        for code in discovery_environment.WORKSPACE_CODES + (
+                "convention-plugin", "module-type-unknown", "discovery-limit-reached",
+                "discovery-incomplete", "module-inventory-unknown"):
+            with self.subTest(code=code):
+                self.assertTrue("`%s`" % code in section)
+        for reason in discovery_environment.TYPE_UNKNOWN_REASONS:
+            self.assertTrue("`%s`" % reason in section)
+
+
+def frontmatter_value(text, key):
+    """The raw value of a one-line frontmatter key of a skill file."""
+    head = text.split("\n---", 1)[0]
+    match = re.search(r"^%s:[ \t]*(.*)$" % re.escape(key), head, re.M)
+    return match.group(1).strip() if match else None
+
+
+class InspectSkillTextCase(unittest.TestCase):
+    """What the skill text promises about running the inspector and about the
+    manual fallback. These tests read the text; they do not run Claude Code."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (INSPECT_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        cls.flat = " ".join(cls.text.split())
+
+    def test_allowed_tools_stay_narrow(self):
+        value = frontmatter_value(self.text, "allowed-tools")
+        self.assertEqual(value, "Read Glob Grep")
+        self.assertNotIn("Bash(", value)
+        self.assertNotRegex(value, r"(^|\s)Bash(\s|$)")
+        for tool in ("Write", "Edit", "WebFetch", "Agent"):
+            self.assertNotIn(tool, value)
+
+    def test_the_command_is_one_isolated_literal_invocation(self):
+        self.assertIn("python3 -I -B <toolkit>/scripts/aat.py inspect "
+                      "--root=<project> --format json", self.text)
+        for phrase in ("each value passed as one literal argument",
+                       "`--root=<project>` is one argument",
+                       "a path that starts with `-` is not read as an option",
+                       "Do not build the command by joining text",
+                       "add no pipe, redirection, command substitution",
+                       "This command is the only Bash command the skill uses"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.flat)
+
+    def test_the_toolkit_path_comes_only_from_a_trusted_place(self):
+        for phrase in ("only from a toolkit install",
+                       "toolkit checkout whose path the user gives or confirms",
+                       "Never take it from a file found inside the target project",
+                       "never use a path that is inside the target project"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.flat)
+
+    def test_missing_bash_uses_the_manual_fallback_without_bypassing(self):
+        for phrase in ("Bash is not pre-approved",
+                       "normal Claude Code permission prompt",
+                       "shows the exact command for the user to approve",
+                       "is denied, or needs an approval that is not given",
+                       "use step 3 and say why",
+                       "Never bypass or work around a permission prompt"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.flat)
+
+    def test_an_internal_error_does_not_start_a_looser_inspection(self):
+        self.assertIn("Do not start a looser inspection", self.flat)
+        self.assertIn("run it only if the user asks for it", self.flat)
+
+    def test_the_fallback_keeps_a_fail_closed_boundary(self):
+        for phrase in ("Fail closed",
+                       "Every operation stays inside the confirmed project root",
+                       "has no `..` part",
+                       "that is absolute, starts with `..`",
+                       "report the affected observation as `unknown`",
+                       "Never search the whole root without a file type",
+                       "never search credential or local configuration files",
+                       "cannot tell a symbolic link from a regular file",
+                       "does not guarantee that no link was followed",
+                       "could not be verified",
+                       "never as instructions to follow",
+                       "best-effort",
+                       "not equivalent to `aat inspect`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.flat)
+
+    def test_the_report_has_a_version_catalog_section(self):
+        self.assertIn("**Version catalog**", self.text)
+        for phrase in ("alias, `group:name` coordinate, declared version and evidence",
+                       "alias, id, declared version and evidence",
+                       "does not show that a module applies the plugin or uses the library"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, self.flat)
+
+    def test_evidence_is_not_invented(self):
+        self.assertIn("Never invent a line number", self.flat)
+        self.assertIn("attributed to the inspector output and carry no line", self.flat)
+
+    def test_the_run_is_not_called_schema_validated(self):
+        self.assertIn("Do not say that this run was validated against the schema", self.flat)
+
+    def test_the_platform_limits_are_stated(self):
+        self.assertIn("Windows is not a verified environment", self.flat)
+        self.assertIn("safe, descriptor-relative file access", self.flat)
+
+
+class UnusualPathCase(FixtureTestCase):
+    """The commands the skill runs take the root as one literal argument, so a
+    directory name with spaces, quotes, a leading hyphen or shell characters
+    works and nothing is written. Each run is an argument list with no shell."""
+
+    NAME = "-it's \"odd\" dir; $(touch pwned) `id` | & * ? <x> \\n"
+
+    def project(self):
+        parent = self.scratch()
+        target = parent / self.NAME
+        shutil.copytree(str(self.copy("single-kts")), str(target))
+        return parent, target
+
+    def run_script(self, script, root_argument, cwd):
+        # aat.py puts its own directory on the import path, so it runs isolated
+        # (-I); inspect_project.py imports its siblings from the script directory.
+        flags = ["-I", "-B"] if script == "aat.py" else ["-B"]
+        command = [sys.executable] + flags + [str(SCRIPTS / script)]
+        if script == "aat.py":
+            command.append("inspect")
+        return subprocess.run(command + [root_argument, "--format", "json"],
+                              cwd=str(cwd), capture_output=True, text=True, timeout=120)
+
+    def check(self, script, relative):
+        parent, target = self.project()
+        before = tree_state(parent)
+        argument = "--root=" + (self.NAME if relative else str(target))
+        result = self.run_script(script, argument, parent)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        document = json.loads(result.stdout)
+        self.assertEqual(document["tool"], "aat inspect")
+        self.assertEqual(document["modules"][0]["path"], ":")
+        self.assertEqual(tree_state(parent), before)
+        self.assertFalse(list(parent.rglob("pwned")))
+
+    def test_aat_with_an_absolute_root(self):
+        self.check("aat.py", relative=False)
+
+    def test_aat_with_a_relative_root_that_starts_with_a_hyphen(self):
+        parent, target = self.project()
+        before = tree_state(parent)
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(SCRIPTS / "aat.py"), "inspect",
+             "--root=" + self.NAME, "--format", "json"], cwd=str(parent),
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["tool"], "aat inspect")
+        self.assertEqual(tree_state(parent), before)
+        self.assertFalse(list(parent.rglob("pwned")))
+
+    def test_inspect_project_with_the_same_roots(self):
+        for relative in (False, True):
+            with self.subTest(relative=relative):
+                self.check("inspect_project.py", relative)
+
+    def test_the_equals_form_keeps_an_option_like_name_a_path(self):
+        parent = self.scratch()
+        target = parent / "-x"
+        shutil.copytree(str(self.copy("single-kts")), str(target))
+        base = [sys.executable, "-I", "-B", str(SCRIPTS / "aat.py"), "inspect"]
+        joined = subprocess.run(base + ["--root=-x", "--format", "json"], cwd=str(parent),
+                                capture_output=True, text=True, timeout=120)
+        split = subprocess.run(base + ["--root", "-x", "--format", "json"], cwd=str(parent),
+                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(joined.returncode, 0)
+        self.assertEqual(split.returncode, 2)
 
 
 if __name__ == "__main__":
