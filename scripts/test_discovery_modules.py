@@ -185,7 +185,7 @@ class TextHelperCase(unittest.TestCase):
         result = core.strip_comments(text)
         self.assertEqual(len(result), len(text))
         self.assertEqual(result.split(), ["a", "b", "c"])
-        self.assertEqual(core.strip_comments("a /* x /* y */ b"), "a " + " " * 13)
+        self.assertEqual(core.strip_comments("a /* x /* y */ b"), "a " + " " * 14)
 
     def test_strip_comments_unterminated_forms(self):
         self.assertEqual(core.strip_comments("a /* open\nb"), "a        \n ")
