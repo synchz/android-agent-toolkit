@@ -291,6 +291,25 @@ class SupportTableCase(unittest.TestCase):
                 with self.subTest(name, value=value):
                     self.assertEqual(environment.support_level(name, value), level)
 
+    def test_malformed_selector_and_prerelease_versions(self):
+        for entry, value, level in (
+                ("gradle", "8.4invalid", "unknown"), ("gradle", "8.4.", "unknown"),
+                ("gradle", "8.4.1.2.3", "unknown"), ("gradle", "8..4", "unknown"),
+                ("gradle", "8.+", "unknown"), ("gradle", "+", "unknown"),
+                ("gradle", "[8.0,9.0)", "unknown"), ("gradle", "latest.release", "unknown"),
+                ("gradle", "8.4 ", "unknown"), ("gradle", "8.4\n", "unknown"),
+                ("gradle", "8.4-", "unknown"), ("gradle", "8.4-rc-1", "supported"),
+                ("gradle", "8.4-20230915000000+0000", "supported"),
+                ("gradle", "9.0-milestone-1", "unverified"),
+                ("gradle", "7.6-rc-1", "unsupported"),
+                ("androidGradlePlugin", "8.5.0-SNAPSHOT", "supported"),
+                ("androidGradlePlugin", "8.5.0invalid", "unknown"),
+                ("kotlin", "2.0.0-Beta1", "supported"), ("kotlin", "2.0.0-", "unknown"),
+                ("kotlin", "2.0.x", "unknown"), ("kotlin", "1.9.+", "unknown"),
+                ("kotlin", "2.0.0.Beta1", "unknown")):
+            with self.subTest(entry, value=value):
+                self.assertEqual(environment.support_level(entry, value), level)
+
     def test_one_constant_table_covers_every_entry(self):
         self.assertEqual(sorted(environment.SUPPORT_TABLE),
                          sorted(["gradle", "androidGradlePlugin", "kotlin"]))

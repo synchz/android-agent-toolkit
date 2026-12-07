@@ -50,7 +50,12 @@ ENVIRONMENT_REASONS = {
 }
 
 MAX_VALUE_LENGTH = 200
-_MAJOR_MINOR = re.compile(r"^(\d+)\.(\d+)")
+# Version grammar. A fixed release is two to four numeric parts. A prerelease
+# is a fixed release with a "-" qualifier (rc, beta, snapshot, milestone ...).
+# Anything else, such as a dynamic selector ("8.+", "[8.0,9.0)", "latest.release")
+# or a malformed text ("8.4invalid"), has no support level.
+_RELEASE = re.compile(r"(\d+)\.(\d+)(?:\.\d+){0,2}")
+_PRERELEASE = re.compile(r"(\d+)\.(\d+)(?:\.\d+){0,2}-[A-Za-z0-9][A-Za-z0-9.+-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _URL_LINE = re.compile(r"^distributionUrl(?:[ \t\f]*[=:][ \t\f]*|[ \t\f]+)(.*)$")
 _ESCAPE = re.compile(r"\\(.)")
@@ -58,8 +63,13 @@ _DISTRIBUTION = re.compile(r"^gradle-(.+)-(?:bin|all)\.zip$")
 
 
 def support_level(entry, value):
-    """The support level of a detected value for one entry of SUPPORT_TABLE."""
-    match = _MAJOR_MINOR.match(value)
+    """The support level of a detected value for one entry of SUPPORT_TABLE.
+
+    A fixed release and a prerelease are compared with the table by their
+    major and minor numbers. A dynamic selector or a malformed version is
+    unknown, never read by its numeric prefix.
+    """
+    match = _RELEASE.fullmatch(value) or _PRERELEASE.fullmatch(value)
     if not match:
         return "unknown"
     version = (int(match.group(1)), int(match.group(2)))
