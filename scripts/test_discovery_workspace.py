@@ -147,6 +147,13 @@ def static_only_violations(source):
     return [item for item in found if item]
 
 
+def file_open_calls(opened):
+    """The calls of a mock wrapped around os.open that open something other
+    than a directory: directories are opened to reach a file, never read."""
+    return [call for call in opened.call_args_list
+            if not call.args[1] & getattr(os, "O_DIRECTORY", 0)]
+
+
 def discovery_sources():
     return sorted(SCRIPTS.glob("discovery_*.py"))
 
@@ -336,7 +343,7 @@ class ContextCase(TempRootCase):
         with mock.patch.object(core.os, "open", wraps=os.open) as opened:
             self.assertEqual(ctx.read_text("build.gradle.kts", 100), (None, "symbolic-link"))
             self.assertEqual(ctx.read_text("build.gradle.kts", 100), (None, "symbolic-link"))
-        opened.assert_not_called()
+        self.assertEqual(file_open_calls(opened), [])
         self.assertEqual(ctx.files_read, 0)
         self.assertEqual(self.codes(ctx),
                          [("symbolic-link-skipped", "info", "build.gradle.kts", 0)])
@@ -348,7 +355,7 @@ class ContextCase(TempRootCase):
         with mock.patch.object(core.os, "open", wraps=os.open) as opened:
             self.assertEqual(ctx.read_text("proj/settings.gradle", 100),
                              (None, "symbolic-link"))
-        opened.assert_not_called()
+        self.assertEqual(file_open_calls(opened), [])
 
     def test_oversized_file_gives_a_reason(self):
         self.write("big.gradle", b"a" * 11)
@@ -437,7 +444,7 @@ class WalkCase(TempRootCase):
         ctx = core.Context(self.root)
         with mock.patch.object(core, "MAX_WALK_ENTRIES", 3):
             found = ctx.walk("src")
-        self.assertEqual(found, ["src/F0.kt", "src/F1.kt", "src/F2.kt"])
+        self.assertEqual(found, [])
         self.assertTrue(found.limited)
         self.assertTrue(ctx.limit_reached)
         self.assertEqual(self.codes(ctx), [("limit-reached", "warning", "src", 0)])
@@ -453,6 +460,278 @@ class WalkCase(TempRootCase):
         self.assertEqual(found, ["a/1.kt", "a/b/2.kt"])
         self.assertTrue(found.limited)
         self.assertEqual(core.MAX_DEPTH, 12)
+
+
+class SwapHook:
+    """Replaces a directory below the root with a link to another directory
+    exactly once, just before the first call of a wrapped os function whose
+    trigger returns True: the moment between a check and the use it guards."""
+
+    def __init__(self, case, name):
+        self.case = case
+        self.name = name
+        self.done = False
+
+    def swap(self):
+        if self.done:
+            return
+        self.done = True
+        real = self.case.root / self.name
+        real.rename(self.case.root / (self.name + "-moved"))
+        real.symlink_to(self.case.outside / self.name)
+
+
+class RaceCase(TempRootCase):
+    """A directory replaced by a link between a check and its use."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("app/build.gradle", b"INSIDE\n")
+        self.write("app/Inside.kt", b"x\n")
+        self.write("app/build.gradle", b"OUTSIDE\n", base=self.outside)
+        self.write("app/Outside.kt", b"x\n", base=self.outside)
+        try:
+            (self.outside / "probe").symlink_to(self.outside)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest("cannot create a symbolic link: %s" % error)
+
+    def swapping_open(self, trigger):
+        """A replacement for os.open that swaps app first when trigger(path,
+        flags) is true."""
+        hook = SwapHook(self, "app")
+        real = os.open
+
+        def patched(path, flags, *args, **kwargs):
+            if trigger(str(path), flags):
+                hook.swap()
+            return real(path, flags, *args, **kwargs)
+
+        return patched, hook
+
+    def test_read_text_rejects_parent_symlink_swapped_after_check(self):
+        patched, hook = self.swapping_open(
+            lambda path, flags: path.endswith("build.gradle")
+            and not flags & os.O_DIRECTORY)
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "open", patched):
+            text, reason = ctx.read_text("app/build.gradle", 1024)
+        self.assertTrue(hook.done)
+        self.assertNotIn("OUTSIDE", text or "")
+        self.assertEqual((text, reason), ("INSIDE\n", ""))
+
+    def test_read_text_refuses_directory_swapped_before_it_is_opened(self):
+        patched, hook = self.swapping_open(
+            lambda path, flags: (path == "app" and bool(flags & os.O_DIRECTORY))
+            or path.endswith("app/build.gradle"))
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "open", patched):
+            result = ctx.read_text("app/build.gradle", 1024)
+        self.assertTrue(hook.done)
+        self.assertEqual(result, (None, "symbolic-link"))
+        self.assertEqual(ctx.files_read, 0)
+
+    def test_deeper_component_swapped_for_a_link_is_never_followed(self):
+        self.write("app/src/main/A.kt", b"INSIDE\n")
+        self.write("app/src/main/A.kt", b"OUTSIDE\n", base=self.outside)
+        patched, hook = self.swapping_open(
+            lambda path, flags: path == "src" and bool(flags & os.O_DIRECTORY))
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "open", patched):
+            text, _ = ctx.read_text("app/src/main/A.kt", 1024)
+        self.assertTrue(hook.done)
+        self.assertEqual(text, "INSIDE\n")
+
+    def swapping_listing(self):
+        hook = SwapHook(self, "app")
+        real_listdir, real_scandir = os.listdir, os.scandir
+
+        def listdir(path=".", *args, **kwargs):
+            hook.swap()
+            return real_listdir(path, *args, **kwargs)
+
+        def scandir(path=".", *args, **kwargs):
+            hook.swap()
+            return real_scandir(path, *args, **kwargs)
+
+        return listdir, scandir, hook
+
+    def test_entries_lists_the_opened_directory_when_it_is_swapped_for_a_link(self):
+        listdir, scandir, hook = self.swapping_listing()
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "listdir", listdir, create=True), \
+                mock.patch.object(core.os, "scandir", scandir):
+            found = ctx.entries("app")
+        self.assertTrue(hook.done)
+        self.assertEqual([name for name, _ in found], ["Inside.kt", "build.gradle"])
+
+    def test_walk_never_lists_files_of_a_directory_swapped_for_a_link(self):
+        listdir, scandir, hook = self.swapping_listing()
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "listdir", listdir, create=True), \
+                mock.patch.object(core.os, "scandir", scandir):
+            found = ctx.walk("app")
+        self.assertTrue(hook.done)
+        self.assertEqual(list(found), ["app/Inside.kt", "app/build.gradle"])
+
+    def test_every_open_and_stat_is_relative_to_a_descriptor(self):
+        self.write("app/src/main/B.kt", b"x\n")
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "open", wraps=os.open) as opened, \
+                mock.patch.object(core.os, "stat", wraps=os.stat) as stated, \
+                mock.patch.object(core.os, "lstat", wraps=os.lstat) as lstated:
+            ctx.read_text("app/src/main/B.kt", 100)
+            ctx.walk("app")
+            ctx.kind("app/src")
+        self.assertTrue(opened.call_args_list)
+        self.assertTrue(all("dir_fd" in call.kwargs for call in opened.call_args_list))
+        self.assertTrue(stated.call_args_list)
+        self.assertTrue(all("dir_fd" in call.kwargs and call.kwargs["follow_symlinks"] is False
+                            for call in stated.call_args_list))
+        lstated.assert_not_called()
+
+    def test_context_refuses_to_run_without_descriptor_relative_access(self):
+        for name in ("supports_dir_fd", "supports_fd"):
+            with self.subTest(missing=name):
+                with mock.patch.object(core.os, name, frozenset()):
+                    with self.assertRaises(core.UnsafePlatformError):
+                        core.Context(self.root)
+
+    def test_context_refuses_to_run_without_no_follow_open_flags(self):
+        for flag in ("O_NOFOLLOW", "O_DIRECTORY"):
+            with self.subTest(missing=flag):
+                with mock.patch.object(core.os, flag, create=True):
+                    delattr(core.os, flag)
+                    with self.assertRaises(core.UnsafePlatformError):
+                        core.Context(self.root)
+
+    def test_closed_context_releases_its_root_descriptor(self):
+        ctx = core.Context(self.root)
+        ctx.close()
+        ctx.close()
+        with self.assertRaises(Exception):
+            ctx.read_text("app/build.gradle", 100)
+
+
+class CountingScan:
+    """A scandir result that counts the entries taken from it."""
+
+    def __init__(self, inner, counter):
+        self.inner = inner
+        self.counter = counter
+
+    def __enter__(self):
+        self.inner.__enter__()
+        return self
+
+    def __exit__(self, *exc_info):
+        return self.inner.__exit__(*exc_info)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        entry = next(iter(self.inner))
+        self.counter.append(entry.name)
+        return entry
+
+
+def examined_names(*mocks, prefix):
+    """The names starting with prefix that were given to a wrapped stat or
+    lstat, whether as a bare name or as the last part of a path."""
+    return [os.path.basename(str(call.args[0])) for mocked in mocks
+            for call in mocked.call_args_list
+            if os.path.basename(str(call.args[0])).startswith(prefix)]
+
+
+class BoundedEnumerationCase(TempRootCase):
+    """The entry limit bounds the work done on a directory."""
+
+    def counting(self):
+        taken = []
+        real = os.scandir
+        return taken, lambda *a, **k: CountingScan(real(*a, **k), taken)
+
+    def test_entries_reads_no_more_names_than_the_limit_allows(self):
+        for index in range(300):
+            self.write("big/F%03d.kt" % index)
+        taken, scandir = self.counting()
+        ctx = core.Context(self.root)
+        with mock.patch.object(core.os, "scandir", scandir), \
+                mock.patch.object(core.os, "stat", wraps=os.stat) as stated, \
+                mock.patch.object(core.os, "lstat", wraps=os.lstat) as lstated:
+            found = ctx.entries("big", 5)
+        self.assertEqual(len(taken), 6)
+        self.assertEqual(list(found), [])
+        self.assertTrue(found.truncated)
+        self.assertEqual(examined_names(stated, lstated, prefix="F"), [])
+        self.assertEqual(self.codes(ctx), [("limit-reached", "warning", "big", 0)])
+
+    def test_walk_makes_no_metadata_call_for_a_directory_over_the_limit(self):
+        for index in range(100):
+            self.write("src/F%03d.kt" % index)
+        ctx = core.Context(self.root)
+        with mock.patch.object(core, "MAX_WALK_ENTRIES", 10), \
+                mock.patch.object(core.os, "stat", wraps=os.stat) as stated, \
+                mock.patch.object(core.os, "lstat", wraps=os.lstat) as lstated:
+            found = ctx.walk("src")
+        self.assertTrue(found.limited)
+        self.assertEqual(examined_names(stated, lstated, prefix="F"), [])
+
+    def test_walk_enters_nothing_after_the_budget_is_spent(self):
+        for name in ("a", "b", "c"):
+            self.write("src/%s/F.kt" % name)
+        ctx = core.Context(self.root)
+        listed = []
+        real = ctx.entries
+
+        def spy(rel, *args, **kwargs):
+            listed.append(rel)
+            return real(rel, *args, **kwargs)
+
+        ctx.entries = spy
+        with mock.patch.object(core, "MAX_WALK_ENTRIES", 2):
+            found = ctx.walk("src")
+        self.assertEqual(listed, ["src"])
+        self.assertTrue(found.limited)
+        self.assertEqual(list(found), [])
+
+    def test_walk_stops_descending_when_a_later_directory_exceeds_the_budget(self):
+        self.write("src/a/1.kt")
+        self.write("src/a/2.kt")
+        for index in range(20):
+            self.write("src/b/G%02d.kt" % index)
+        self.write("src/c/3.kt")
+        ctx = core.Context(self.root)
+        listed = []
+        real = ctx.entries
+
+        def spy(rel, *args, **kwargs):
+            listed.append(rel)
+            return real(rel, *args, **kwargs)
+
+        ctx.entries = spy
+        with mock.patch.object(core, "MAX_WALK_ENTRIES", 8):
+            found = ctx.walk("src")
+        self.assertEqual(listed, ["src", "src/a", "src/b"])
+        self.assertEqual(list(found), ["src/a/1.kt", "src/a/2.kt"])
+        self.assertTrue(found.limited)
+
+    def test_nested_gradle_root_search_is_bounded(self):
+        for index in range(50):
+            (self.root / ("d%02d" % index)).mkdir()
+        taken, scandir = self.counting()
+        ctx = core.Context(self.root)
+        with mock.patch.object(core, "MAX_WALK_ENTRIES", 5), \
+                mock.patch.object(core.os, "scandir", scandir), \
+                mock.patch.object(core.os, "stat", wraps=os.stat) as stated, \
+                mock.patch.object(core.os, "lstat", wraps=os.lstat) as lstated:
+            found = discovery_workspace.discover_workspace(ctx)
+        self.assertLessEqual(len(taken), 6)
+        self.assertEqual(examined_names(stated, lstated, prefix="d"), [])
+        self.assertEqual(found["gradleRoot"]["status"], "unknown")
+        self.assertEqual(found["gradleRoot"]["reason"], "limit-reached")
+        self.assertNotIn("no-gradle-project", [f["code"] for f in ctx.findings])
+        self.assertTrue(ctx.limit_reached)
 
 
 class ObservationCase(unittest.TestCase):

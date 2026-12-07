@@ -23,7 +23,8 @@ import discovery_modules  # noqa: E402
 import discovery_test_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, materialize)
+    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 
@@ -143,9 +144,9 @@ class TestSourcesFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = [Path(c.args[0]).name for c in opened.call_args_list]
+        names = [Path(c.args[0]).name for c in file_open_calls(opened)]
         self.assertNotIn("gradlew", names)
         self.assertNotIn("FakeApi.kt", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),

@@ -24,7 +24,8 @@ import discovery_modules  # noqa: E402
 import discovery_sources  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, materialize)
+    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 COMPOSE = "org.jetbrains.kotlin.plugin.compose"
@@ -196,9 +197,9 @@ class SourcesFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = [Path(c.args[0]).name for c in opened.call_args_list]
+        names = [Path(c.args[0]).name for c in file_open_calls(opened)]
         self.assertIn("MainActivity.kt", names)
         self.assertNotIn("gradlew", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),
@@ -298,7 +299,7 @@ class SourcesRuntimeCase(TempRootCase):
             found, ctx = self.sources()
         self.assertEqual(found["kotlin"], count(["app/src/main/kotlin/Big.kt"], "kotlin-source"))
         self.assertEqual(found["compose"], compose())
-        self.assertEqual(opened.call_args_list, [])
+        self.assertEqual(file_open_calls(opened), [])
         self.assertEqual(self.codes(ctx), [
             ("file-too-large", "warning", "app/src/main/kotlin/Big.kt", 0)])
 

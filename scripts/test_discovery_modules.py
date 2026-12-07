@@ -22,7 +22,7 @@ import discovery_core as core  # noqa: E402
 import discovery_modules  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources, materialize)
+    FIXTURE_NAMES, TempRootCase, discovery_sources, file_open_calls, materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 MODULE_KEYS = ["path", "directory", "declaredIn", "buildFile"]
@@ -453,7 +453,7 @@ class SettingsRuntimeCase(TempRootCase):
         self.write("app/build.gradle.kts", b"error(\"must not be read\")\n")
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             _, modules, _, ctx = self.run_settings('include(":app")\n')
-        self.assertEqual([Path(c.args[0]).name for c in opened.call_args_list], [KTS])
+        self.assertEqual([Path(c.args[0]).name for c in file_open_calls(opened)], [KTS])
         self.assertEqual(modules[":app"]["buildFile"], build("app/build.gradle.kts"))
         self.assertEqual(ctx.files_read, 1)
 

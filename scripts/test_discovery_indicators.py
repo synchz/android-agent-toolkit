@@ -24,7 +24,8 @@ import discovery_indicators  # noqa: E402
 import discovery_modules  # noqa: E402
 import discovery_workspace  # noqa: E402
 from test_discovery_workspace import (  # noqa: E402
-    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, materialize)
+    FIXTURE_NAMES, TempRootCase, discovery_sources as audited_sources, file_open_calls,
+    materialize)
 from test_schemas import profile_fragment_failures  # noqa: E402
 
 CATEGORIES = ("dependencyInjection", "persistence", "networking")
@@ -209,9 +210,9 @@ class IndicatorsFixtureCase(unittest.TestCase):
         before = sorted(p.relative_to(path).as_posix() for p in path.rglob("*"))
         with mock.patch.object(core.os, "open", wraps=core.os.open) as opened:
             discover(path)
-        flags = [c.args[1] for c in opened.call_args_list]
+        flags = [c.args[1] for c in file_open_calls(opened)]
         self.assertTrue(all(f & 3 == core.os.O_RDONLY for f in flags))
-        names = [Path(c.args[0]).name for c in opened.call_args_list]
+        names = [Path(c.args[0]).name for c in file_open_calls(opened)]
         self.assertIn("App.kt", names)
         self.assertNotIn("gradlew", names)
         self.assertEqual(sorted(p.relative_to(path).as_posix() for p in path.rglob("*")),
@@ -437,8 +438,7 @@ class IndicatorsRuntimeCase(TempRootCase):
         with mock.patch.object(core, "MAX_WALK_ENTRIES", 4):
             found, _, ctx = self.indicators(self.PLUGINS)
         self.assertEqual(found, row(
-            unknown("limit-reached"), unknown("limit-reached"),
-            detected(okhttp=[ev("app/src/main/kotlin/A.kt", 1, "source-import")])))
+            unknown("limit-reached"), unknown("limit-reached"), unknown("limit-reached")))
         self.assertTrue(ctx.limit_reached)
 
     def test_linked_source_directory_is_not_followed(self):

@@ -12,6 +12,7 @@ Static only: this module starts no process, evaluates no text, reads no
 environment variable and opens no network connection. Standard library only.
 """
 
+import errno
 import os
 import re
 import stat
@@ -58,24 +59,106 @@ def skipped_name(name):
     return name.startswith(".") or name in SKIPPED_NAMES
 
 
-class Walk(list):
-    """Sorted relative file paths; limited is True when a limit cut the walk."""
+class UnsafePlatformError(RuntimeError):
+    """The platform cannot give the descriptor-relative, no-follow file access
+    that discovery needs; nothing is read."""
 
-    def __init__(self, paths=(), limited=False):
+
+# The functions as imported, so the check still holds while a test wraps them.
+_OPEN, _STAT, _SCANDIR = os.open, os.stat, os.scandir
+
+
+def require_safe_platform():
+    """Raise UnsafePlatformError unless descriptor-relative access is available."""
+    missing = []
+    if _OPEN not in os.supports_dir_fd:
+        missing.append("open with dir_fd")
+    if _STAT not in os.supports_dir_fd or _STAT not in os.supports_follow_symlinks:
+        missing.append("stat with dir_fd and follow_symlinks")
+    if _SCANDIR not in os.supports_fd:
+        missing.append("scandir on a descriptor")
+    for flag in ("O_NOFOLLOW", "O_DIRECTORY"):
+        if not hasattr(os, flag):
+            missing.append(flag)
+    if missing:
+        raise UnsafePlatformError("no safe file access on this platform: "
+                                  + ", ".join(missing))
+
+
+class Walk(list):
+    """Sorted relative file paths.
+
+    limited is True when a limit cut the walk; incomplete is True when a
+    directory could not be listed. Either way the search is not complete.
+    """
+
+    def __init__(self, paths=(), limited=False, incomplete=False):
         super().__init__(paths)
         self.limited = limited
+        self.incomplete = incomplete
+
+    @property
+    def problem(self):
+        """The unknown reason of an incomplete search, or ""."""
+        if self.limited:
+            return "limit-reached"
+        return "unreadable" if self.incomplete else ""
+
+
+class Entries(list):
+    """Sorted (name, kind) pairs of one directory.
+
+    examined is the number of names read from the directory; truncated is True
+    when the directory holds more names than the limit given, in which case
+    the list is empty; incomplete is True when the directory, or an entry in
+    it, could not be read.
+    """
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.examined = 0
+        self.truncated = False
+        self.incomplete = False
 
 
 class Context:
-    """Read-only access to one inspected root."""
+    """Read-only access to one inspected root.
+
+    Every access goes through a directory descriptor opened on the root.
+    Components are opened one by one with O_NOFOLLOW and O_DIRECTORY relative
+    to the descriptor of their parent, and the last component is examined
+    with a no-follow stat on that descriptor, so a component replaced by a
+    link after a check can never lead outside the root. Close the context, or
+    use it in a with statement, to release the descriptor.
+    """
 
     def __init__(self, root):
+        require_safe_platform()
         self.root = Path(root).resolve()
         self.findings = []
         self.files_read = 0
         self.limit_reached = False
         self._texts = {}
         self._finding_keys = set()
+        self._root_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY
+                                | getattr(os, "O_CLOEXEC", 0))
+
+    def close(self):
+        descriptor, self._root_fd = self._root_fd, None
+        if descriptor is not None:
+            os.close(descriptor)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001 - nothing to report from a finaliser
+            pass
 
     def _parts(self, rel):
         if not isinstance(rel, str) or rel.startswith("/") or "\\" in rel:
@@ -85,28 +168,82 @@ class Context:
             raise ValueError("path leaves the root: %r" % (rel,))
         return parts
 
-    def _lstat(self, rel):
-        """lstat of rel, or None; ("link", None) when a component is a link."""
-        current = self.root
-        result = None
-        for part in self._parts(rel) or [None]:
-            if part is not None:
-                current = current / part
+    def _classify(self, name, parent, error):
+        """"missing", "link" or "error" for a failed no-follow open of name."""
+        if error.errno == errno.ENOENT:
+            return "missing"
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
             try:
-                result = os.lstat(current)
+                found = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return "missing"
             except OSError:
-                return None, None
-            if stat.S_ISLNK(result.st_mode):
-                return "link", None
-        return None, result
+                return "error"
+            return "link" if stat.S_ISLNK(found.st_mode) else "missing"
+        return "error"
+
+    def _open_directory(self, parts):
+        """(descriptor, "") for the directory at parts, else (None, outcome).
+
+        outcome is "missing" (absent, or something that is not a directory is
+        in the way), "link" (a component is a symbolic link) or "error" (the
+        path could not be examined). The caller closes the descriptor with
+        _release.
+        """
+        current = self._root_descriptor()
+        for name in parts:
+            try:
+                following = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                                    | getattr(os, "O_CLOEXEC", 0), dir_fd=current)
+            except OSError as error:
+                outcome = self._classify(name, current, error)
+                self._release(current)
+                return None, outcome
+            self._release(current)
+            current = following
+        return current, ""
+
+    def _root_descriptor(self):
+        if self._root_fd is None:
+            raise ValueError("the context is closed")
+        return self._root_fd
+
+    def _release(self, descriptor):
+        if descriptor != self._root_fd:
+            os.close(descriptor)
+
+    def _lstat(self, rel):
+        """(outcome, stat result): "ok", "link", "missing" or "error"."""
+        parts = self._parts(rel)
+        if not parts:
+            return "ok", os.fstat(self._root_descriptor())
+        parent, outcome = self._open_directory(parts[:-1])
+        if parent is None:
+            return outcome, None
+        try:
+            result = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
+            return "missing", None
+        except OSError:
+            return "error", None
+        finally:
+            self._release(parent)
+        if stat.S_ISLNK(result.st_mode):
+            return "link", None
+        return "ok", result
 
     def kind(self, rel):
-        """"file", "dir", "link", "other" or None, never following a link."""
-        link, result = self._lstat(rel)
-        if link:
-            return link
-        if result is None:
+        """"file", "dir", "link", "other", "unreadable" or None, never
+        following a link. None means the path is absent; "unreadable" means
+        it could not be examined, and is recorded as a finding."""
+        outcome, result = self._lstat(rel)
+        if outcome == "link":
+            return "link"
+        if outcome == "missing":
             return None
+        if outcome == "error":
+            self.note_unreadable(rel, "unreadable-path", "The path could not be examined.")
+            return "unreadable"
         if stat.S_ISREG(result.st_mode):
             return "file"
         if stat.S_ISDIR(result.st_mode):
@@ -130,32 +267,58 @@ class Context:
         self.limit_reached = True
         self.add_finding("limit-reached", "warning", rel, 0, message)
 
+    def note_unreadable(self, rel, code, message):
+        """Record that rel could not be examined, so a search is incomplete."""
+        self.add_finding(code, "warning", rel or ".", 0, message)
+
     def read_text(self, rel, max_bytes):
-        """(text, "") or (None, reason); see the module docstring."""
+        """(text, "") or (None, reason); see the module docstring.
+
+        A result is kept per path and limit, so a different limit is a new
+        read and never gets another limit's answer.
+        """
         rel = join(*self._parts(rel))
-        if rel not in self._texts:
+        key = (rel, max_bytes)
+        if key not in self._texts:
             text, reason = self._read(rel, max_bytes)
             if reason in READ_FINDINGS:
                 code, severity, message = READ_FINDINGS[reason]
                 self.add_finding(code, severity, rel, 0, message)
-            self._texts[rel] = (text, reason)
-        return self._texts[rel]
+            self._texts[key] = (text, reason)
+        return self._texts[key]
 
     def _read(self, rel, max_bytes):
-        link, result = self._lstat(rel)
-        if link:
-            return None, "symbolic-link"
-        if result is None:
+        parts = self._parts(rel)
+        if not parts:
+            return None, "not-regular-file"
+        parent, outcome = self._open_directory(parts[:-1])
+        if parent is None:
+            return None, {"link": "symbolic-link", "missing": "file-missing"}.get(
+                outcome, "unreadable")
+        try:
+            return self._read_in(parent, parts[-1], max_bytes)
+        finally:
+            self._release(parent)
+
+    def _read_in(self, parent, name, max_bytes):
+        try:
+            result = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except (FileNotFoundError, NotADirectoryError):
             return None, "file-missing"
+        except OSError:
+            return None, "unreadable"
+        if stat.S_ISLNK(result.st_mode):
+            return None, "symbolic-link"
         if not stat.S_ISREG(result.st_mode):
             return None, "not-regular-file"
         if result.st_size > max_bytes:
             return None, "file-too-large"
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) \
+            | getattr(os, "O_CLOEXEC", 0)
         try:
-            descriptor = os.open(self.root / rel, flags)
-        except OSError:
-            return None, "unreadable"
+            descriptor = os.open(name, flags, dir_fd=parent)
+        except OSError as error:
+            return None, "symbolic-link" if error.errno == errno.ELOOP else "unreadable"
         self.files_read += 1
         try:
             with os.fdopen(descriptor, "rb") as handle:
@@ -172,36 +335,83 @@ class Context:
             return None, "not-utf8"
         return text.replace("\r\n", "\n").replace("\r", "\n"), ""
 
-    def entries(self, rel_dir):
+    def entries(self, rel_dir, limit=None):
         """Sorted (name, kind) of the entries directly in a directory.
 
         Links are listed with kind "link" and never followed. Names that are
         not valid UTF-8 or hold a control character or a backslash are left
         out, with one unusual-file-name finding for the directory.
+
+        At most limit names (MAX_WALK_ENTRIES by default) are read from the
+        directory, and no entry is examined until the count is known to be
+        within the limit. A larger directory gives an empty, truncated result
+        and one limit-reached finding. A directory that cannot be listed, or
+        an entry that cannot be examined, makes the result incomplete, with
+        one unreadable-directory finding. An absent directory, a link and a
+        file give an empty, complete result.
         """
         rel_dir = join(*self._parts(rel_dir))
-        if self.kind(rel_dir) != "dir":
-            return []
+        limit = MAX_WALK_ENTRIES if limit is None else limit
+        result = Entries()
+        directory, outcome = self._open_directory(self._parts(rel_dir))
+        if directory is None:
+            if outcome == "error":
+                self._incomplete_listing(rel_dir, result)
+            return result
         try:
-            names = os.listdir(self.root / rel_dir)
-        except OSError:
-            return []
-        listed = []
-        unusual = False
-        for name in sorted(names):
+            names = []
             try:
-                name.encode("utf-8")
-            except UnicodeEncodeError:
-                unusual = True
-                continue
-            if UNUSUAL_NAME.search(name):
-                unusual = True
-                continue
-            listed.append((name, self.kind(join(rel_dir, name))))
-        if unusual:
-            self.add_finding("unusual-file-name", "info", rel_dir, 0,
-                             "Entries with unusual names were skipped.")
-        return listed
+                with os.scandir(directory) as scanned:
+                    for entry in scanned:
+                        names.append(entry.name)
+                        if len(names) > limit:
+                            break
+            except OSError:
+                self._incomplete_listing(rel_dir, result)
+                return result
+            result.examined = len(names)
+            if len(names) > limit:
+                result.truncated = True
+                self.note_limit(rel_dir, "A walk limit was reached; the search is incomplete.")
+                return result
+            unusual = False
+            for name in sorted(names):
+                try:
+                    name.encode("utf-8")
+                except UnicodeEncodeError:
+                    unusual = True
+                    continue
+                if UNUSUAL_NAME.search(name):
+                    unusual = True
+                    continue
+                result.append((name, self._entry_kind(directory, name, result)))
+            if result.incomplete:
+                self._incomplete_listing(rel_dir, result)
+            if unusual:
+                self.add_finding("unusual-file-name", "info", rel_dir, 0,
+                                 "Entries with unusual names were skipped.")
+            return result
+        finally:
+            self._release(directory)
+
+    def _incomplete_listing(self, rel_dir, result):
+        result.incomplete = True
+        self.note_unreadable(rel_dir, "unreadable-directory",
+                             "A directory could not be listed; the search is incomplete.")
+
+    def _entry_kind(self, directory, name, result):
+        try:
+            found = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            result.incomplete = True
+            return "unreadable"
+        if stat.S_ISLNK(found.st_mode):
+            return "link"
+        if stat.S_ISREG(found.st_mode):
+            return "file"
+        return "dir" if stat.S_ISDIR(found.st_mode) else "other"
 
     def walk(self, rel_dir, exclude=()):
         """Sorted relative file paths below rel_dir.
@@ -209,27 +419,32 @@ class Context:
         Skips names that start with "." and the names in SKIPPED_NAMES, does
         not enter the relative directories in exclude, records and does not
         follow links, stops below MAX_DEPTH levels and after MAX_WALK_ENTRIES
-        entries. A cut sets limited, limit_reached and one limit-reached
-        finding at rel_dir.
+        names read in all. Once the budget is spent nothing more is listed or
+        entered; the directory that exceeded it contributes no entries, so the
+        result does not depend on the order the system lists names in. A cut
+        sets limited, limit_reached and one limit-reached finding at
+        rel_dir. A directory that cannot be listed sets incomplete.
         """
         rel_dir = join(*self._parts(rel_dir))
         excluded = {join(*self._parts(e)) for e in exclude}
-        limit = MAX_WALK_ENTRIES
         files = []
         seen = 0
         limited = False
+        cut = False
+        incomplete = False
         pending = [(rel_dir, 0)]
         while pending:
             directory, depth = pending.pop()
+            listing = self.entries(directory, MAX_WALK_ENTRIES - seen)
+            seen += listing.examined
+            incomplete = incomplete or listing.incomplete
+            if listing.truncated:
+                limited = True  # entries() recorded the finding
+                break
             below = []
-            for name, kind in self.entries(directory):
+            for name, kind in listing:
                 if skipped_name(name):
                     continue
-                seen += 1
-                if seen > limit:
-                    limited = True
-                    pending = []
-                    break
                 rel = join(directory, name)
                 if kind == "link":
                     self.note_link(rel)
@@ -237,13 +452,13 @@ class Context:
                     files.append(rel)
                 elif kind == "dir" and rel not in excluded:
                     if depth + 1 >= MAX_DEPTH:
-                        limited = True
+                        limited = cut = True
                     else:
                         below.append((rel, depth + 1))
             pending.extend(reversed(below))
-        if limited:
+        if cut:
             self.note_limit(rel_dir, "A walk limit was reached; the search is incomplete.")
-        return Walk(sorted(files), limited)
+        return Walk(sorted(files), limited, incomplete)
 
 
 def evidence(path, line, rule):
