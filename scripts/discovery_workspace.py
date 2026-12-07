@@ -21,7 +21,7 @@ WRAPPER_SCRIPTS = ("gradlew", "gradlew.bat")
 FIELDS = ("gradleRoot", "settingsFile", "rootBuildFile", "dsl", "wrapper", "buildSrc")
 
 
-def _regular_files(ctx, directory, names):
+def regular_files(ctx, directory, names):
     """(paths of the names that are regular files, reason for one that is not).
 
     A link is recorded and never followed; the reason is "symbolic-link",
@@ -69,7 +69,7 @@ def _nested_candidates(ctx):
     for depth in (1, 2):
         candidates = []
         for directory in level:
-            found, blocked = _regular_files(ctx, directory, SETTINGS_FILES)
+            found, blocked = regular_files(ctx, directory, SETTINGS_FILES)
             candidates += found
             problem = problem or (blocked if blocked == "unreadable" else "")
         if candidates or depth == 2:
@@ -152,7 +152,7 @@ def _wrapper(ctx, root):
         return core.observation("unknown", reason="unreadable")
     if kind != "file":
         return core.observation("unknown", reason="not-regular-file")
-    scripts = _regular_files(ctx, root, WRAPPER_SCRIPTS)[0]
+    scripts = regular_files(ctx, root, WRAPPER_SCRIPTS)[0]
     proof = ([core.evidence(properties, 0, "wrapper-properties")]
              + [core.evidence(p, 0, "wrapper-script") for p in scripts])
     return core.observation("detected", properties, evidence=proof)
@@ -174,8 +174,8 @@ def _build_src(ctx, root):
 
 def discover_workspace(ctx):
     """The `workspace` object of the profile for ctx.root; findings go to ctx."""
-    settings, settings_blocked = _regular_files(ctx, ".", SETTINGS_FILES)
-    builds, builds_blocked = _regular_files(ctx, ".", BUILD_FILES)
+    settings, settings_blocked = regular_files(ctx, ".", SETTINGS_FILES)
+    builds, builds_blocked = regular_files(ctx, ".", BUILD_FILES)
     if settings:
         root, root_proof = ".", [core.evidence(p, 0, "settings-file") for p in settings]
     elif builds:
@@ -200,8 +200,8 @@ def discover_workspace(ctx):
         root = directories[0]
         ctx.add_finding("nested-gradle-root", "info", root, 0,
                         "The Gradle root is a subdirectory of the inspected root.")
-        settings, settings_blocked = _regular_files(ctx, root, SETTINGS_FILES)
-        builds, builds_blocked = _regular_files(ctx, root, BUILD_FILES)
+        settings, settings_blocked = regular_files(ctx, root, SETTINGS_FILES)
+        builds, builds_blocked = regular_files(ctx, root, BUILD_FILES)
         root_proof = [core.evidence(p, 0, "settings-file") for p in settings]
     if len(settings) > 1:
         ctx.add_finding("conflicting-settings-files", "unsupported", root, 0,

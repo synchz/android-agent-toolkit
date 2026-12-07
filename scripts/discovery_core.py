@@ -470,7 +470,8 @@ def evidence(path, line, rule):
     return {"path": path, "line": line, "rule": rule}
 
 
-def _evidence_list(items):
+def evidence_list(items):
+    """Evidence entries sorted by (path, line, rule), unique, cut to MAX_EVIDENCE."""
     unique = {(e["path"], e["line"], e["rule"]) for e in items}
     return [evidence(*key) for key in sorted(unique)[:MAX_EVIDENCE]]
 
@@ -488,7 +489,7 @@ def _check_status(status, reason, evidence_list):
 
 def observation(status, value="", reason="", evidence=()):
     """An observation object; raises ValueError when the status rules break."""
-    items = _evidence_list(evidence)
+    items = evidence_list(evidence)
     _check_status(status, reason, items)
     if not isinstance(value, str) or (status != "detected" and value):
         raise ValueError("%s takes no value" % status)
@@ -498,7 +499,7 @@ def observation(status, value="", reason="", evidence=()):
 def count_observation(status, file_count=0, reason="", evidence=()):
     """A count observation; file_count is a non-negative integer, above 0
     exactly when detected, so exactly 0 for not-detected and unknown."""
-    items = _evidence_list(evidence)
+    items = evidence_list(evidence)
     _check_status(status, reason, items)
     if (not isinstance(file_count, int) or isinstance(file_count, bool) or file_count < 0
             or (file_count > 0) != (status == "detected")):

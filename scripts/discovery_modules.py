@@ -315,8 +315,8 @@ def _build_file(ctx, directory, explicit, missing_at):
                             missing_at[1], "The directory %s of an included module does "
                             "not exist." % directory)
         return core.observation("unknown", reason="module-directory-missing")
-    found, blocked = discovery_workspace._regular_files(ctx, directory,
-                                                        discovery_workspace.BUILD_FILES)
+    found, blocked = discovery_workspace.regular_files(ctx, directory,
+                                                       discovery_workspace.BUILD_FILES)
     proof = [core.evidence(p, 0, "build-file") for p in found]
     if len(found) > 1:
         ctx.add_finding("conflicting-build-files", "warning", directory, 0,
@@ -333,17 +333,11 @@ def _build_file(ctx, directory, explicit, missing_at):
     return core.observation("not-detected", reason="not-present")
 
 
-def _evidence_list(items):
-    """Evidence sorted by (path, line, rule), unique, cut to MAX_EVIDENCE."""
-    unique = {(e["path"], e["line"], e["rule"]) for e in items}
-    return [core.evidence(*key) for key in sorted(unique)[:core.MAX_EVIDENCE]]
-
-
 def _module(ctx, path, directory, declared, explicit, missing_at):
     return {
         "path": path,
         "directory": directory,
-        "declaredIn": _evidence_list(declared),
+        "declaredIn": core.evidence_list(declared),
         "buildFile": _build_file(ctx, directory, explicit, missing_at),
     }
 

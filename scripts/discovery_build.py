@@ -356,7 +356,7 @@ class _Script:
             entry = self.declared[plugin_id]
             if len(self.versions.get(plugin_id, {})) > 1:
                 entry = dict(entry, version=self.conflict(plugin_id))
-            found.append(dict(entry, evidence=_evidence_list(entry["evidence"])))
+            found.append(dict(entry, evidence=core.evidence_list(entry["evidence"])))
         if len(found) > core.MAX_ITEMS:
             self.ctx.note_limit(self.path, "More than %d plugins are declared; only the first "
                                 "%d by id are listed." % (core.MAX_ITEMS, core.MAX_ITEMS))
@@ -373,7 +373,7 @@ class _Script:
                              "was chosen." % plugin_id)
         for version in sorted(versions):
             self.ctx.plugin_version_conflicts.append(
-                (plugin_id, version, _evidence_list(versions[version])))
+                (plugin_id, version, core.evidence_list(versions[version])))
         return ""
 
     def android_values(self):
@@ -401,11 +401,6 @@ class _Script:
             match = SDK_VALUE.match(self.text, end)
             value = (match.group(1) or match.group(2)) if match else None
         return value if value is not None and _usable(value) else None
-
-
-def _evidence_list(items):
-    unique = {(e["path"], e["line"], e["rule"]) for e in items}
-    return [core.evidence(*key) for key in sorted(unique)[:core.MAX_EVIDENCE]]
 
 
 def _android_observation(script, found, rule):
