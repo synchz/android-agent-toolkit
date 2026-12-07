@@ -201,6 +201,15 @@ class VersionAndHelpCase(CliBase):
                     self.assertIn(option, done.stdout.decode())
         self.assertEqual(set(found), {""} | set(COMMANDS))
 
+    def test_inspect_help_says_the_root_is_the_project_directory(self):
+        done = self.aat("inspect", "--help")
+        text = " ".join(done.stdout.decode().split())
+        self.assertIn("project directory to inspect", text)
+        self.assertNotIn("workspace root directory", text)
+        for command in ("validate", "doctor"):
+            text = " ".join(self.aat(command, "--help").stdout.decode().split())
+            self.assertIn("workspace root directory", text)
+
 
 class UsageCase(CliBase):
     def test_usage_errors(self):

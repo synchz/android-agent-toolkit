@@ -157,13 +157,15 @@ def build_parser():
                         help="print the toolkit version and exit")
     commands = parser.add_subparsers(dest="command", metavar="COMMAND",
                                      required=True)
-    for name, handler, summary in (
-            ("validate", run_validate, "run the structural validator on a toolkit root"),
-            ("doctor", run_doctor, "report prerequisites without changing anything"),
-            ("inspect", run_inspect, "print a static profile of an Android project")):
+    for name, handler, summary, root_help in (
+            ("validate", run_validate, "run the structural validator on a toolkit root",
+             "workspace root directory"),
+            ("doctor", run_doctor, "report prerequisites without changing anything",
+             "workspace root directory"),
+            ("inspect", run_inspect, "print a static profile of an Android project",
+             "project directory to inspect")):
         command = commands.add_parser(name, help=summary, description=summary)
-        command.add_argument("--root", required=True, metavar="PATH",
-                             help="workspace root directory")
+        command.add_argument("--root", required=True, metavar="PATH", help=root_help)
         command.add_argument("--format", choices=FORMATS, default="text",
                              help="output format (default: text)")
         command.set_defaults(handler=handler)
