@@ -875,6 +875,18 @@ class ObservationCase(unittest.TestCase):
                          [("f2", 7), ("f3", 6), ("f4", 5), ("f5", 4), ("f6", 3)])
         self.assertEqual(core.MAX_EVIDENCE, 5)
 
+    def test_count_observation_refuses_negative_and_boolean_counts(self):
+        for status, reason in (("unknown", "unreadable"), ("not-detected", "no-source")):
+            for bad in (-1, True, False, 1.0, "1", None, 2):
+                with self.subTest(status=status, count=bad):
+                    with self.assertRaises(ValueError):
+                        core.count_observation(status, bad, reason=reason)
+        with self.assertRaises(ValueError):
+            core.count_observation("detected", -3, evidence=[core.evidence("a", 0, "r")])
+        with self.assertRaises(ValueError):
+            core.count_observation("detected", True, evidence=[core.evidence("a", 0, "r")])
+        self.assertEqual(core.count_observation("unknown", 0, reason="unreadable")["fileCount"], 0)
+
     def test_count_observation(self):
         proof = [core.evidence("a.kt", 0, "kotlin-source")]
         self.assertEqual(core.count_observation("detected", 2, evidence=proof),

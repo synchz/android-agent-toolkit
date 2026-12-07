@@ -495,10 +495,12 @@ def observation(status, value="", reason="", evidence=()):
 
 
 def count_observation(status, file_count=0, reason="", evidence=()):
-    """A count observation; file_count is above 0 exactly when detected."""
+    """A count observation; file_count is a non-negative integer, above 0
+    exactly when detected, so exactly 0 for not-detected and unknown."""
     items = _evidence_list(evidence)
     _check_status(status, reason, items)
-    if not isinstance(file_count, int) or (file_count > 0) != (status == "detected"):
+    if (not isinstance(file_count, int) or isinstance(file_count, bool) or file_count < 0
+            or (file_count > 0) != (status == "detected")):
         raise ValueError("file count does not match the status")
     return {"status": status, "fileCount": file_count, "reason": reason, "evidence": items}
 
