@@ -46,7 +46,11 @@ PROG = "inspect_project"
 
 def inspect(root):
     """The project profile of the directory root."""
-    ctx = core.Context(root)
+    with core.Context(root) as ctx:
+        return _inspect(ctx)
+
+
+def _inspect(ctx):
     workspace = discovery_workspace.discover_workspace(ctx)
     settings, modules = discovery_modules.discover_settings(ctx, workspace)
     catalog, index = discovery_build.discover_version_catalog(ctx, workspace)
